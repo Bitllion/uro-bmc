@@ -163,8 +163,11 @@ func (c *Collector) getRetimerVersion(allFW []softwareItem) string {
 
 // getNVSwitchVersion 获取 NVSwitch 固件版本
 func (c *Collector) getNVSwitchVersion(allFW []softwareItem) string {
-	// 方式1：从 FirmwareInventory 查找
+	// 方式1：从 FirmwareInventory 查找（排除 ERoT 条目，避免匹配到 HGX_FW_ERoT_NVSwitch）
 	for _, sv := range allFW {
+		if containsAny(sv.Id, "ERoT", "EROT") {
+			continue
+		}
 		if containsAny(sv.Id, "NVSwitch", "nvswitch") || containsAny(sv.Name, "NVSwitch", "nvswitch") {
 			if sv.Version != "" {
 				return sv.Version

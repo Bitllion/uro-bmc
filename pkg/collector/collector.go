@@ -262,16 +262,24 @@ func (col *Collector) discoverPaths() {
 	}
 }
 
-// mergeGPUs 合并两个 GPU 列表，按名称去重
+// mergeGPUs 合并两个 GPU 列表，按序列号去重（同名 GPU 可能有多个）
 func mergeGPUs(existing, incoming []model.GPUInfo) []model.GPUInfo {
 	seen := make(map[string]bool)
 	for _, g := range existing {
-		seen[g.Name] = true
+		key := g.SerialNumber
+		if key == "" {
+			key = g.Name + "_" + g.FirmwareVersion
+		}
+		seen[key] = true
 	}
 	for _, g := range incoming {
-		if !seen[g.Name] {
+		key := g.SerialNumber
+		if key == "" {
+			key = g.Name + "_" + g.FirmwareVersion
+		}
+		if !seen[key] {
 			existing = append(existing, g)
-			seen[g.Name] = true
+			seen[key] = true
 		}
 	}
 	return existing
