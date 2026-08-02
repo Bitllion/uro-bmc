@@ -97,6 +97,22 @@ func (col *Collector) CollectAll() (*model.ServerInfo, []model.CollectionResult)
 				return err
 			}
 			info.NVSwitch = nvsw
+			// 同步到 FirmwareInfo
+			if nvsw.FirmwareVersion != "" && info.Firmware.NVSwitch == "" {
+				info.Firmware.NVSwitch = nvsw.FirmwareVersion
+			}
+			return nil
+		}},
+		{"PCIESwitch 信息", func() error {
+			psw, err := col.collectPCIESwitch()
+			if err != nil {
+				return err
+			}
+			info.PCIESwitch = psw
+			// 同步到 FirmwareInfo
+			if psw.FirmwareVersion != "" && info.Firmware.PCIESwitch == "" {
+				info.Firmware.PCIESwitch = psw.FirmwareVersion
+			}
 			return nil
 		}},
 		{"硬盘信息", func() error {
@@ -231,6 +247,10 @@ func (col *Collector) discoverPaths() {
 	for uri := range chassisSet {
 		col.chassisPaths = append(col.chassisPaths, uri)
 	}
+
+	// 来源4：从 FirmwareInventory RelatedItem 发现更多 Chassis（HGX GPU/NVSwitch 等）
+	col.discoverChassisFromFirmwareInventory()
+
 	if len(col.chassisPaths) > 0 {
 		fmt.Printf("  🔍 发现 %d 个 Chassis 路径\n", len(col.chassisPaths))
 		for _, p := range col.chassisPaths {

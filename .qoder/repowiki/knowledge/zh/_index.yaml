@@ -1,0 +1,29 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: zh-CN
+branch: main
+nodes_managed: true
+exported_at: "2026-08-02T15:00:23Z"
+modules:
+    "":
+        dir_name: uro-bmc BMC Redfish 硬件信息采集工具
+        title: uro-bmc BMC Redfish 硬件信息采集工具
+        scope:
+            - README.md
+            - go.mod
+            - .gitignore
+            - main.go
+        source_files: []
+        children:
+            - collector
+        depends_on: []
+        related_to: []
+    collector:
+        dir_name: BMC Redfish 硬件信息采集器
+        title: BMC Redfish 硬件信息采集器
+        scope:
+            - pkg/collector/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to: []

@@ -1,0 +1,11 @@
+schema_version: 1
+module_path: ""
+title: uro-bmc BMC Redfish 硬件信息采集工具
+scope:
+    - README.md
+    - go.mod
+    - .gitignore
+    - main.go
+source_files: []
+depends_on: []
+related_to: []

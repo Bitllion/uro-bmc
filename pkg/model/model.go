@@ -4,32 +4,38 @@ import "time"
 
 // ServerInfo 服务器采集信息的顶层结构
 type ServerInfo struct {
-	CollectionTime time.Time     `json:"collection_time"`
-	ServerModel    string        `json:"server_model"`
-	SerialNumber   string        `json:"serial_number"`
-	Board          BoardInfo     `json:"board"`
-	Firmware       FirmwareInfo  `json:"firmware"`
-	CPUs           []CPUInfo     `json:"cpus"`
-	Memory         MemorySummary `json:"memory"`
-	GPUs           []GPUInfo     `json:"gpus"`
-	NVSwitch       NVSwitchInfo  `json:"nvswitch"`
-	Drives         []DriveInfo   `json:"drives"`
-	NICs           []NICInfo     `json:"nics"`
-	Sensors        SensorData    `json:"sensors"`
+	CollectionTime time.Time      `json:"collection_time"`
+	ServerModel    string         `json:"server_model"`
+	SerialNumber   string         `json:"serial_number"`
+	Board          BoardInfo      `json:"board"`
+	Firmware       FirmwareInfo   `json:"firmware"`
+	CPUs           []CPUInfo      `json:"cpus"`
+	Memory         MemorySummary  `json:"memory"`
+	GPUs           []GPUInfo      `json:"gpus"`
+	NVSwitch       NVSwitchInfo   `json:"nvswitch"`
+	PCIESwitch     PCIESwitchInfo `json:"pcieswitch,omitempty"`
+	Drives         []DriveInfo    `json:"drives"`
+	NICs           []NICInfo      `json:"nics"`
+	Sensors        SensorData     `json:"sensors"`
 }
 
-// BoardInfo 主板信息
+// BoardInfo 主板/底板信息
 type BoardInfo struct {
 	Model        string `json:"model"`
 	SerialNumber string `json:"serial_number"`
+	PartNumber   string `json:"part_number,omitempty"`
+	Manufacturer string `json:"manufacturer,omitempty"`
 }
 
 // FirmwareInfo 固件版本信息
 type FirmwareInfo struct {
-	BIOS    string `json:"bios"`
-	BMC     string `json:"bmc"`
-	CPLD    string `json:"cpld,omitempty"`
-	Retimer string `json:"retimer,omitempty"`
+	BIOS       string `json:"bios"`
+	BMC        string `json:"bmc"`
+	CPLD       string `json:"cpld,omitempty"`
+	Retimer    string `json:"retimer,omitempty"`
+	NVSwitch   string `json:"nvswitch,omitempty"`
+	PCIESwitch string `json:"pcieswitch,omitempty"`
+	EROT       string `json:"erot,omitempty"`
 }
 
 // CPUInfo CPU 信息
@@ -67,6 +73,11 @@ type GPUInfo struct {
 
 // NVSwitchInfo NVSwitch 信息
 type NVSwitchInfo struct {
+	FirmwareVersion string `json:"firmware_version,omitempty"`
+}
+
+// PCIESwitchInfo PCIeSwitch 信息
+type PCIESwitchInfo struct {
 	FirmwareVersion string `json:"firmware_version,omitempty"`
 }
 

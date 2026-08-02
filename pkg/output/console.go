@@ -19,22 +19,37 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 	fmt.Printf("🔖 序列号:      %s\n", info.SerialNumber)
 	fmt.Printf("🕐 采集时间:    %s\n", info.CollectionTime.Format("2006-01-02 15:04:05"))
 
-	// 主板信息
+	// 主板/底板信息
 	if info.Board.Model != "" {
-		fmt.Printf("\n🖥️  主板:\n")
-		fmt.Printf("   型号:   %s\n", info.Board.Model)
-		fmt.Printf("   序列号: %s\n", info.Board.SerialNumber)
+		fmt.Printf("\n🖥️  主板/底板:\n")
+		fmt.Printf("   型号:     %s\n", info.Board.Model)
+		fmt.Printf("   序列号:   %s\n", valueOrNA(info.Board.SerialNumber))
+		if info.Board.PartNumber != "" {
+			fmt.Printf("   部件号:   %s\n", info.Board.PartNumber)
+		}
+		if info.Board.Manufacturer != "" {
+			fmt.Printf("   制造商:   %s\n", info.Board.Manufacturer)
+		}
 	}
 
 	// 固件版本
 	fmt.Println("\n📦 固件版本:")
-	fmt.Printf("   BIOS:    %s\n", valueOrNA(info.Firmware.BIOS))
-	fmt.Printf("   BMC:     %s\n", valueOrNA(info.Firmware.BMC))
+	fmt.Printf("   BIOS:        %s\n", valueOrNA(info.Firmware.BIOS))
+	fmt.Printf("   BMC:         %s\n", valueOrNA(info.Firmware.BMC))
 	if info.Firmware.CPLD != "" {
-		fmt.Printf("   CPLD:    %s\n", info.Firmware.CPLD)
+		fmt.Printf("   CPLD:        %s\n", info.Firmware.CPLD)
 	}
 	if info.Firmware.Retimer != "" {
-		fmt.Printf("   Retimer: %s\n", info.Firmware.Retimer)
+		fmt.Printf("   Retimer:     %s\n", info.Firmware.Retimer)
+	}
+	if info.Firmware.NVSwitch != "" {
+		fmt.Printf("   NVSwitch:    %s\n", info.Firmware.NVSwitch)
+	}
+	if info.Firmware.PCIESwitch != "" {
+		fmt.Printf("   PCIESwitch:  %s\n", info.Firmware.PCIESwitch)
+	}
+	if info.Firmware.EROT != "" {
+		fmt.Printf("   ERoT:        %s\n", info.Firmware.EROT)
 	}
 
 	// 硬件统计
@@ -57,6 +72,9 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 
 	if info.NVSwitch.FirmwareVersion != "" {
 		fmt.Printf("   NVSwitch 固件: %s\n", info.NVSwitch.FirmwareVersion)
+	}
+	if info.PCIESwitch.FirmwareVersion != "" {
+		fmt.Printf("   PCIESwitch 固件: %s\n", info.PCIESwitch.FirmwareVersion)
 	}
 
 	fmt.Printf("   硬盘:   %d 块\n", len(info.Drives))

@@ -1,0 +1,8 @@
+schema_version: 1
+module_path: collector
+title: BMC Redfish 硬件信息采集器
+scope:
+    - pkg/collector/
+source_files: []
+depends_on: []
+related_to: []

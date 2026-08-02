@@ -19,22 +19,61 @@ func (c *Collector) collectFirmware() (model.FirmwareInfo, error) {
 		fw.BIOS = system.BiosVersion
 	}
 
-	// BMC 固件版本：从 Manager 资源获取
+	// 先全面采集 FirmwareInventory/SoftwareInventory（用于多个组件）
+	allFW := c.getAllFirmwareInventory()
+
+	// BMC 固件版本：从 Manager 资源获取（优先 HGX_BMC_0）
 	fw.BMC = c.getBMCVersion()
 
-	// CPLD 固件版本：尝试多种路径
-	fw.CPLD = c.getCPLDVersion()
+	// CPLD 固件版本：尝试 OEM 路径 + FirmwareInventory
+	fw.CPLD = c.getCPLDVersion(allFW)
 
-	// Retimer 固件版本：尝试 OEM 路径
-	fw.Retimer = c.getRetimerVersion()
+	// Retimer 固件版本：尝试 OEM 路径 + FirmwareInventory
+	fw.Retimer = c.getRetimerVersion(allFW)
+
+	// NVSwitch 固件版本：FirmwareInventory + OEM
+	fw.NVSwitch = c.getNVSwitchVersion(allFW)
+
+	// PCIESwitch 固件版本：FirmwareInventory
+	fw.PCIESwitch = c.getPCIESwitchVersion(allFW)
+
+	// ERoT 固件版本：FirmwareInventory
+	fw.EROT = c.getEROTVersion(allFW)
 
 	return fw, nil
 }
 
-// getBMCVersion 获取 BMC 固件版本
+// getBMCVersion 获取 BMC 固件版本（优先获取 HGX_BMC_0 即 OpenBmc 的版本）
 func (c *Collector) getBMCVersion() string {
-	// 尝试常见的 Manager ID + 发现的路径
+	// 策略1：从发现的 Manager 路径中优先查找 HGX_BMC_0
+	for _, path := range c.managerPaths {
+		if containsAny(path, "HGX_BMC") {
+			var mgr struct {
+				FirmwareVersion string `json:"FirmwareVersion"`
+			}
+			if err := c.client.TryGet(path, &mgr); err == nil && mgr.FirmwareVersion != "" {
+				return mgr.FirmwareVersion
+			}
+		}
+	}
+
+	// 策略2：从 Managers 集合中查找 HGX_BMC_0
+	members, _ := c.client.GetMembers("/redfish/v1/Managers")
+	for _, uri := range members {
+		if containsAny(uri, "HGX_BMC") {
+			var mgr struct {
+				FirmwareVersion string `json:"FirmwareVersion"`
+			}
+			if err := c.client.TryGet(uri, &mgr); err == nil && mgr.FirmwareVersion != "" {
+				return mgr.FirmwareVersion
+			}
+		}
+	}
+
+	// 策略3：尝试常见的 Manager ID
 	managerPaths := []string{
+		"/redfish/v1/Managers/HGX_BMC_0",
+		"/redfish/v1/Managers/BMC_0",
 		"/redfish/v1/Managers/1",
 		"/redfish/v1/Managers/BMC",
 		"/redfish/v1/Managers/iBMC",
@@ -43,33 +82,30 @@ func (c *Collector) getBMCVersion() string {
 	for _, path := range managerPaths {
 		var mgr struct {
 			FirmwareVersion string `json:"FirmwareVersion"`
-		}
-		if err := c.client.TryGet(path, &mgr); err == nil && mgr.FirmwareVersion != "" {
-			return mgr.FirmwareVersion
-		}
-	}
-
-	// 从 Managers 集合中查找
-	members, err := c.client.GetMembers("/redfish/v1/Managers")
-	if err != nil {
-		return ""
-	}
-	for _, uri := range members {
-		var mgr struct {
-			FirmwareVersion string `json:"FirmwareVersion"`
 			ManagerType     string `json:"ManagerType"`
 		}
-		if err := c.client.TryGet(uri, &mgr); err == nil {
-			if mgr.ManagerType == "BMC" || mgr.ManagerType == "ManagementController" {
+		if err := c.client.TryGet(path, &mgr); err == nil {
+			if mgr.FirmwareVersion != "" && (mgr.ManagerType == "BMC" || mgr.ManagerType == "ManagementController") {
 				return mgr.FirmwareVersion
 			}
 		}
 	}
+
+	// 策略4：任意 Manager 的 FirmwareVersion
+	for _, uri := range members {
+		var mgr struct {
+			FirmwareVersion string `json:"FirmwareVersion"`
+		}
+		if err := c.client.TryGet(uri, &mgr); err == nil && mgr.FirmwareVersion != "" {
+			return mgr.FirmwareVersion
+		}
+	}
+
 	return ""
 }
 
 // getCPLDVersion 获取 CPLD 固件版本
-func (c *Collector) getCPLDVersion() string {
+func (c *Collector) getCPLDVersion(allFW []softwareItem) string {
 	// 方式1：从 System Oem 中获取
 	cpldPaths := []string{
 		"Oem/Pegatroncorp/CPLD/FirmwareVersion",
@@ -85,17 +121,16 @@ func (c *Collector) getCPLDVersion() string {
 
 	// 方式2：从 Chassis Oem 中获取
 	for _, fieldPath := range cpldPaths {
-		if len(c.chassisPaths) > 0 {
-			if v, err := c.client.GetOemField(c.chassisPaths[0], fieldPath); err == nil && v != "" {
+		for _, chPath := range c.chassisPaths {
+			if v, err := c.client.GetOemField(chPath, fieldPath); err == nil && v != "" {
 				return v
 			}
 		}
 	}
 
-	// 方式3：从 UpdateService 的 SimpleUpdate 或 SoftwareInventory 中查找
-	fwVersions := c.getSoftwareInventory()
-	for _, sv := range fwVersions {
-		if containsAny(sv.Name, "CPLD", "cpld") {
+	// 方式3：从 FirmwareInventory 中查找
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "CPLD", "cpld") || containsAny(sv.Name, "CPLD", "cpld") {
 			return sv.Version
 		}
 	}
@@ -104,7 +139,7 @@ func (c *Collector) getCPLDVersion() string {
 }
 
 // getRetimerVersion 获取 Retimer 固件版本
-func (c *Collector) getRetimerVersion() string {
+func (c *Collector) getRetimerVersion(allFW []softwareItem) string {
 	retimerPaths := []string{
 		"Oem/Pegatroncorp/Retimer/FirmwareVersion",
 		"Oem/Pegatron/Retimer/FirmwareVersion",
@@ -116,10 +151,9 @@ func (c *Collector) getRetimerVersion() string {
 		}
 	}
 
-	// 从 SoftwareInventory 中查找
-	fwVersions := c.getSoftwareInventory()
-	for _, sv := range fwVersions {
-		if containsAny(sv.Name, "Retimer", "retimer") {
+	// 从 FirmwareInventory 中查找
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "Retimer", "retimer") || containsAny(sv.Name, "Retimer", "retimer") {
 			return sv.Version
 		}
 	}
@@ -127,85 +161,43 @@ func (c *Collector) getRetimerVersion() string {
 	return ""
 }
 
-type softwareItem struct {
-	Name    string
-	Version string
-}
-
-// getSoftwareInventory 从 UpdateService/SoftwareInventory 获取固件列表
-func (c *Collector) getSoftwareInventory() []softwareItem {
-	var items []softwareItem
-
-	paths := []string{
-		"/redfish/v1/UpdateService/FirmwareInventory",
-		"/redfish/v1/UpdateService/SoftwareInventory",
-	}
-	for _, basePath := range paths {
-		members, err := c.client.GetMembers(basePath)
-		if err != nil {
-			continue
-		}
-		for _, uri := range members {
-			var fw struct {
-				Name    string `json:"Name"`
-				Version string `json:"Version"`
-				Id      string `json:"Id"`
-			}
-			if err := c.client.TryGet(uri, &fw); err == nil {
-				name := fw.Name
-				if name == "" {
-					name = fw.Id
-				}
-				items = append(items, softwareItem{Name: name, Version: fw.Version})
+// getNVSwitchVersion 获取 NVSwitch 固件版本
+func (c *Collector) getNVSwitchVersion(allFW []softwareItem) string {
+	// 方式1：从 FirmwareInventory 查找
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "NVSwitch", "nvswitch") || containsAny(sv.Name, "NVSwitch", "nvswitch") {
+			if sv.Version != "" {
+				return sv.Version
 			}
 		}
-		if len(items) > 0 {
-			return items
-		}
 	}
-	return items
-}
 
-// collectNVSwitch 采集 NVSwitch 信息
-func (c *Collector) collectNVSwitch() (model.NVSwitchInfo, error) {
-	var nvsw model.NVSwitchInfo
-
-	// 方式1：从 OEM 字段获取
+	// 方式2：从 OEM 字段获取
 	nvswitchPaths := []string{
 		"Oem/Pegatroncorp/NVSwitch/FirmwareVersion",
 		"Oem/Pegatron/NVSwitch/FirmwareVersion",
 		"Oem/Pegatroncorp/NVSwitchVersion",
+		"Oem/Nvidia/NVSwitch/FirmwareVersion",
+		"Oem/NVIDIA/NVSwitch/FirmwareVersion",
 	}
 	for _, fieldPath := range nvswitchPaths {
 		if v, err := c.client.GetOemField(c.systemPath, fieldPath); err == nil && v != "" {
-			nvsw.FirmwareVersion = v
-			return nvsw, nil
+			return v
 		}
 	}
 
-	// 方式2：从 Chassis Oem 获取
+	// 方式3：从 Chassis Oem 获取
 	for _, fieldPath := range nvswitchPaths {
-		if len(c.chassisPaths) > 0 {
-			if v, err := c.client.GetOemField(c.chassisPaths[0], fieldPath); err == nil && v != "" {
-				nvsw.FirmwareVersion = v
-				return nvsw, nil
+		for _, chPath := range c.chassisPaths {
+			if v, err := c.client.GetOemField(chPath, fieldPath); err == nil && v != "" {
+				return v
 			}
 		}
 	}
 
-	// 方式3：从 SoftwareInventory 查找
-	fwVersions := c.getSoftwareInventory()
-	for _, sv := range fwVersions {
-		if containsAny(sv.Name, "NVSwitch", "nvswitch", "NV-Switch") {
-			nvsw.FirmwareVersion = sv.Version
-			return nvsw, nil
-		}
-	}
-
-	// 方式4：检查 Chassis 子资源
-	chassisMembers, _ := c.client.GetMembers("/redfish/v1/Chassis")
-	for _, uri := range chassisMembers {
-		raw, err := c.client.GetRaw(uri)
+	// 方式4：检查 Chassis 子资源的 Oem.NVSwitch
+	for _, chPath := range c.chassisPaths {
+		raw, err := c.client.GetRaw(chPath)
 		if err != nil {
 			continue
 		}
@@ -218,8 +210,7 @@ func (c *Collector) collectNVSwitch() (model.NVSwitchInfo, error) {
 				if vm, ok := vendor.(map[string]interface{}); ok {
 					if nvData, ok := vm["NVSwitch"].(map[string]interface{}); ok {
 						if fw, ok := nvData["FirmwareVersion"].(string); ok {
-							nvsw.FirmwareVersion = fw
-							return nvsw, nil
+							return fw
 						}
 					}
 				}
@@ -227,7 +218,168 @@ func (c *Collector) collectNVSwitch() (model.NVSwitchInfo, error) {
 		}
 	}
 
-	return nvsw, fmt.Errorf("未找到 NVSwitch 信息")
+	return ""
+}
+
+// getPCIESwitchVersion 获取 PCIESwitch 固件版本
+func (c *Collector) getPCIESwitchVersion(allFW []softwareItem) string {
+	// 方式1：从 FirmwareInventory 查找
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "PCIeSwitch", "PCIESwitch") || containsAny(sv.Name, "PCIeSwitch", "PCIESwitch", "PCIe Switch") {
+			if sv.Version != "" {
+				return sv.Version
+			}
+		}
+	}
+
+	// 方式2：从 OEM 字段获取
+	pcieSwPaths := []string{
+		"Oem/Pegatroncorp/PCIeSwitch/FirmwareVersion",
+		"Oem/Pegatron/PCIeSwitch/FirmwareVersion",
+		"Oem/Pegatroncorp/PCIeSwitchVersion",
+		"Oem/Nvidia/PCIeSwitch/FirmwareVersion",
+		"Oem/NVIDIA/PCIeSwitch/FirmwareVersion",
+	}
+	for _, fieldPath := range pcieSwPaths {
+		if v, err := c.client.GetOemField(c.systemPath, fieldPath); err == nil && v != "" {
+			return v
+		}
+	}
+	for _, fieldPath := range pcieSwPaths {
+		for _, chPath := range c.chassisPaths {
+			if v, err := c.client.GetOemField(chPath, fieldPath); err == nil && v != "" {
+				return v
+			}
+		}
+	}
+
+	return ""
+}
+
+// getEROTVersion 获取 ERoT 固件版本
+func (c *Collector) getEROTVersion(allFW []softwareItem) string {
+	// 从 FirmwareInventory 查找
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "ERoT", "EROT") || containsAny(sv.Name, "ERoT", "EROT") {
+			if sv.Version != "" {
+				return sv.Version
+			}
+		}
+	}
+	return ""
+}
+
+// collectNVSwitch 采集 NVSwitch 信息（兼容 CollectAll 任务接口）
+func (c *Collector) collectNVSwitch() (model.NVSwitchInfo, error) {
+	allFW := c.getAllFirmwareInventory()
+	fwVersion := c.getNVSwitchVersion(allFW)
+	if fwVersion != "" {
+		return model.NVSwitchInfo{FirmwareVersion: fwVersion}, nil
+	}
+	return model.NVSwitchInfo{}, fmt.Errorf("未找到 NVSwitch 信息")
+}
+
+// collectPCIESwitch 采集 PCIESwitch 信息
+func (c *Collector) collectPCIESwitch() (model.PCIESwitchInfo, error) {
+	allFW := c.getAllFirmwareInventory()
+	fwVersion := c.getPCIESwitchVersion(allFW)
+	if fwVersion != "" {
+		return model.PCIESwitchInfo{FirmwareVersion: fwVersion}, nil
+	}
+	return model.PCIESwitchInfo{}, fmt.Errorf("未找到 PCIESwitch 信息")
+}
+
+type softwareItem struct {
+	Name           string
+	Id             string
+	Version        string
+	RelatedChassis []string
+}
+
+// getAllFirmwareInventory 从 UpdateService 全面采集固件/软件清单
+// 同时提取 RelatedItem 中的 Chassis URI，补充到 chassisPaths
+func (c *Collector) getAllFirmwareInventory() []softwareItem {
+	var items []softwareItem
+
+	paths := []string{
+		"/redfish/v1/UpdateService/FirmwareInventory",
+		"/redfish/v1/UpdateService/SoftwareInventory",
+	}
+	chassisSet := make(map[string]bool)
+	for _, cp := range c.chassisPaths {
+		chassisSet[cp] = true
+	}
+
+	for _, basePath := range paths {
+		members, err := c.client.GetMembers(basePath)
+		if err != nil {
+			continue
+		}
+		for _, uri := range members {
+			var fw struct {
+				Name        string `json:"Name"`
+				Version     string `json:"Version"`
+				Id          string `json:"Id"`
+				RelatedItem []struct {
+					OdataID string `json:"@odata.id"`
+				} `json:"RelatedItem"`
+			}
+			if err := c.client.TryGet(uri, &fw); err == nil {
+				name := fw.Name
+				if name == "" || name == "Software Inventory" {
+					name = fw.Id
+				}
+				var relatedChassis []string
+				for _, ri := range fw.RelatedItem {
+					if ri.OdataID != "" && containsAny(ri.OdataID, "/Chassis/") {
+						relatedChassis = append(relatedChassis, ri.OdataID)
+						if !chassisSet[ri.OdataID] {
+							chassisSet[ri.OdataID] = true
+							c.chassisPaths = append(c.chassisPaths, ri.OdataID)
+						}
+					}
+				}
+				items = append(items, softwareItem{
+					Name:           name,
+					Id:             fw.Id,
+					Version:        fw.Version,
+					RelatedChassis: relatedChassis,
+				})
+			}
+		}
+		if len(items) > 0 {
+			fmt.Printf("  🔍 FirmwareInventory: 从 %s 获取到 %d 个条目\n", basePath, len(items))
+			return items
+		}
+	}
+	return items
+}
+
+// discoverChassisFromFirmwareInventory 从 FirmwareInventory 发现 Chassis 路径
+func (c *Collector) discoverChassisFromFirmwareInventory() {
+	members, err := c.client.GetMembers("/redfish/v1/UpdateService/FirmwareInventory")
+	if err != nil {
+		return
+	}
+	chassisSet := make(map[string]bool)
+	for _, cp := range c.chassisPaths {
+		chassisSet[cp] = true
+	}
+	for _, uri := range members {
+		var fw struct {
+			RelatedItem []struct {
+				OdataID string `json:"@odata.id"`
+			} `json:"RelatedItem"`
+		}
+		if err := c.client.TryGet(uri, &fw); err == nil {
+			for _, ri := range fw.RelatedItem {
+				if ri.OdataID != "" && containsAny(ri.OdataID, "/Chassis/") && !chassisSet[ri.OdataID] {
+					chassisSet[ri.OdataID] = true
+					c.chassisPaths = append(c.chassisPaths, ri.OdataID)
+				}
+			}
+		}
+	}
 }
 
 func containsAny(s string, substrs ...string) bool {
