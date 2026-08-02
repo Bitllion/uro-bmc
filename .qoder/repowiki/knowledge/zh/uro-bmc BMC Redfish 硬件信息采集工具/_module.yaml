@@ -1,6 +1,6 @@
 schema_version: 1
 module_path: ""
-title: uro-bmc Redfish BMC 硬件信息采集工具
+title: uro-bmc BMC Redfish 硬件信息采集工具
 scope:
     - README.md
     - go.mod

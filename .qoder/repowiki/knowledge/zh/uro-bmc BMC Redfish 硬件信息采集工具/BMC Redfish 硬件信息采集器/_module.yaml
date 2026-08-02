@@ -1,6 +1,6 @@
 schema_version: 1
 module_path: collector
-title: Redfish BMC 硬件信息采集器
+title: BMC Redfish 硬件信息采集器
 scope:
     - pkg/collector/
 source_files: []
