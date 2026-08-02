@@ -1,0 +1,130 @@
+package model
+
+import "time"
+
+// ServerInfo 服务器采集信息的顶层结构
+type ServerInfo struct {
+	CollectionTime time.Time     `json:"collection_time"`
+	ServerModel    string        `json:"server_model"`
+	SerialNumber   string        `json:"serial_number"`
+	Board          BoardInfo     `json:"board"`
+	Firmware       FirmwareInfo  `json:"firmware"`
+	CPUs           []CPUInfo     `json:"cpus"`
+	Memory         MemorySummary `json:"memory"`
+	GPUs           []GPUInfo     `json:"gpus"`
+	NVSwitch       NVSwitchInfo  `json:"nvswitch"`
+	Drives         []DriveInfo   `json:"drives"`
+	NICs           []NICInfo     `json:"nics"`
+	Sensors        SensorData    `json:"sensors"`
+}
+
+// BoardInfo 主板信息
+type BoardInfo struct {
+	Model        string `json:"model"`
+	SerialNumber string `json:"serial_number"`
+}
+
+// FirmwareInfo 固件版本信息
+type FirmwareInfo struct {
+	BIOS    string `json:"bios"`
+	BMC     string `json:"bmc"`
+	CPLD    string `json:"cpld,omitempty"`
+	Retimer string `json:"retimer,omitempty"`
+}
+
+// CPUInfo CPU 信息
+type CPUInfo struct {
+	Model    string `json:"model"`
+	Cores    int    `json:"cores,omitempty"`
+	Threads  int    `json:"threads,omitempty"`
+	MaxSpeed int    `json:"max_speed_mhz,omitempty"`
+}
+
+// MemorySummary 内存汇总信息
+type MemorySummary struct {
+	TotalCapacityGB float64      `json:"total_capacity_gb"`
+	DimmCount       int          `json:"dimm_count"`
+	Dimms           []MemoryDimm `json:"dimms"`
+}
+
+// MemoryDimm 单根内存条信息
+type MemoryDimm struct {
+	Slot         string  `json:"slot"`
+	CapacityGB   float64 `json:"capacity_gb"`
+	SpeedMHz     int     `json:"speed_mhz"`
+	Manufacturer string  `json:"manufacturer,omitempty"`
+	PartNumber   string  `json:"part_number,omitempty"`
+	SerialNumber string  `json:"serial_number,omitempty"`
+}
+
+// GPUInfo GPU 信息
+type GPUInfo struct {
+	Name            string `json:"name"`
+	SerialNumber    string `json:"serial_number"`
+	FirmwareVersion string `json:"firmware_version"`
+	Manufacturer    string `json:"manufacturer,omitempty"`
+}
+
+// NVSwitchInfo NVSwitch 信息
+type NVSwitchInfo struct {
+	FirmwareVersion string `json:"firmware_version,omitempty"`
+}
+
+// DriveInfo 硬盘信息
+type DriveInfo struct {
+	Model        string  `json:"model"`
+	SerialNumber string  `json:"serial_number"`
+	CapacityGB   float64 `json:"capacity_gb,omitempty"`
+	Protocol     string  `json:"protocol,omitempty"`
+}
+
+// NICInfo 网卡信息
+type NICInfo struct {
+	Model        string `json:"model"`
+	SerialNumber string `json:"serial_number"`
+	PartNumber   string `json:"part_number"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+}
+
+// SensorData 传感器和监控数据
+type SensorData struct {
+	Temperatures []SensorReading `json:"temperatures"`
+	Fans         []FanInfo       `json:"fans"`
+	PSUs         []PSUInfo       `json:"psus"`
+}
+
+// SensorReading 温度传感器读数
+type SensorReading struct {
+	Name          string  `json:"name"`
+	Reading       float64 `json:"reading"`
+	Unit          string  `json:"unit"`
+	Status        string  `json:"status,omitempty"`
+	UpperCaution  float64 `json:"upper_caution,omitempty"`
+	UpperCritical float64 `json:"upper_critical,omitempty"`
+}
+
+// FanInfo 风扇信息
+type FanInfo struct {
+	Name    string  `json:"name"`
+	Reading float64 `json:"reading"`
+	Unit    string  `json:"unit"`
+	Status  string  `json:"status,omitempty"`
+}
+
+// PSUInfo 电源信息
+type PSUInfo struct {
+	Name         string  `json:"name"`
+	Status       string  `json:"status"`
+	InputVoltage float64 `json:"input_voltage,omitempty"`
+	InputCurrent float64 `json:"input_current,omitempty"`
+	OutputPower  float64 `json:"output_power,omitempty"`
+	Manufacturer string  `json:"manufacturer,omitempty"`
+	Model        string  `json:"model,omitempty"`
+	SerialNumber string  `json:"serial_number,omitempty"`
+}
+
+// CollectionResult 单个采集项的结果（用于错误容忍）
+type CollectionResult struct {
+	Name  string
+	Error error
+}
