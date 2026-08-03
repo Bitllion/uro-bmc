@@ -147,17 +147,36 @@ func (c *RedfishClient) GetRaw(path string) ([]byte, error) {
 
 // GetMembers 获取 Redfish 集合中所有成员的 URI 列表
 func (c *RedfishClient) GetMembers(path string) ([]string, error) {
-	var collection struct {
-		Members []struct {
-			OdataID string `json:"@odata.id"`
-		} `json:"Members"`
-	}
-	if err := c.Get(path, &collection); err != nil {
-		return nil, err
-	}
-	uris := make([]string, 0, len(collection.Members))
-	for _, m := range collection.Members {
-		uris = append(uris, m.OdataID)
+	var uris []string
+	seen := make(map[string]bool)
+	next := path
+
+	// 集合可能分页返回（Members@odata.nextLink），需逐页跟进直到取完
+	// 上限保护，避免 BMC 返回自引用 nextLink 时死循环
+	for page := 0; next != "" && page < 20; page++ {
+		var collection struct {
+			Members []struct {
+				OdataID string `json:"@odata.id"`
+			} `json:"Members"`
+			NextLink string `json:"Members@odata.nextLink"`
+		}
+		if err := c.Get(next, &collection); err != nil {
+			// 首页失败视为集合不可用；后续页失败则返回已取到的部分
+			if page == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, m := range collection.Members {
+			if m.OdataID != "" && !seen[m.OdataID] {
+				seen[m.OdataID] = true
+				uris = append(uris, m.OdataID)
+			}
+		}
+		if collection.NextLink == next {
+			break
+		}
+		next = collection.NextLink
 	}
 	return uris, nil
 }

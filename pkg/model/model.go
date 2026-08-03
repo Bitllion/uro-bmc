@@ -79,12 +79,40 @@ type GPUInfo struct {
 
 // NVSwitchInfo NVSwitch 信息
 type NVSwitchInfo struct {
+	// FirmwareVersion 为代表性固件版本：各设备版本一致时即为该版本，供既有消费方使用
+	FirmwareVersion string           `json:"firmware_version,omitempty"`
+	Count           int              `json:"count,omitempty"`
+	Devices         []NVSwitchDevice `json:"devices,omitempty"`
+}
+
+// NVSwitchDevice 单颗 NVSwitch 设备信息
+type NVSwitchDevice struct {
+	Name            string `json:"name"`
+	Model           string `json:"model,omitempty"`
+	Manufacturer    string `json:"manufacturer,omitempty"`
+	SerialNumber    string `json:"serial_number,omitempty"`
+	PartNumber      string `json:"part_number,omitempty"`
 	FirmwareVersion string `json:"firmware_version,omitempty"`
+	Health          string `json:"health,omitempty"`
 }
 
 // PCIESwitchInfo PCIeSwitch 信息
 type PCIESwitchInfo struct {
+	// FirmwareVersion 与 Web UI PCIe Switch 页面一致（HGX 平台上即管理 NIC 的固件版本）
+	FirmwareVersion string             `json:"firmware_version,omitempty"`
+	Count           int                `json:"count,omitempty"`
+	Devices         []PCIESwitchDevice `json:"devices,omitempty"`
+}
+
+// PCIESwitchDevice 单个 PCIe Switch 设备信息
+type PCIESwitchDevice struct {
+	Name            string `json:"name"`
+	Model           string `json:"model,omitempty"`
+	Manufacturer    string `json:"manufacturer,omitempty"`
+	SerialNumber    string `json:"serial_number,omitempty"`
+	PartNumber      string `json:"part_number,omitempty"`
 	FirmwareVersion string `json:"firmware_version,omitempty"`
+	Health          string `json:"health,omitempty"`
 }
 
 // DriveInfo 硬盘信息

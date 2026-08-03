@@ -105,10 +105,23 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 		fmt.Printf("     [%d] %s (SN: %s, FW: %s)\n", i+1, gpu.Name, valueOrNA(gpu.SerialNumber), valueOrNA(gpu.FirmwareVersion))
 	}
 
-	if info.NVSwitch.FirmwareVersion != "" {
+	if info.NVSwitch.Count > 0 {
+		fmt.Printf("   NVSwitch: %d 颗\n", info.NVSwitch.Count)
+		for i, s := range info.NVSwitch.Devices {
+			fmt.Printf("     [%d] %s (SN: %s, PN: %s, FW: %s)\n", i+1,
+				valueOrNA(s.Model), valueOrNA(s.SerialNumber), valueOrNA(s.PartNumber), valueOrNA(s.FirmwareVersion))
+		}
+	} else if info.NVSwitch.FirmwareVersion != "" {
 		fmt.Printf("   NVSwitch 固件: %s\n", info.NVSwitch.FirmwareVersion)
 	}
-	if info.PCIESwitch.FirmwareVersion != "" {
+	if info.PCIESwitch.Count > 0 {
+		fmt.Printf("   PCIe Switch: %d 个\n", info.PCIESwitch.Count)
+		for i, s := range info.PCIESwitch.Devices {
+			fmt.Printf("     [%d] %s / %s (SN: %s, PN: %s, FW: %s)\n", i+1,
+				valueOrNA(s.Name), valueOrNA(s.Model), valueOrNA(s.SerialNumber),
+				valueOrNA(s.PartNumber), valueOrNA(s.FirmwareVersion))
+		}
+	} else if info.PCIESwitch.FirmwareVersion != "" {
 		fmt.Printf("   PCIESwitch 固件: %s\n", info.PCIESwitch.FirmwareVersion)
 	}
 

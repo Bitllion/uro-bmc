@@ -258,9 +258,11 @@ func (c *Collector) getNVSwitchVersion(allFW []softwareItem) string {
 	return ""
 }
 
-// getPCIESwitchVersion 获取 PCIESwitch 固件版本
+// getPCIESwitchVersion 获取 PCIe Switch 固件版本
+// HGX B300 NVL8 平台上 Web UI "PCIe Switch" 页面展示的是 NVLink 管理 NIC（ConnectX-7 mezz）的固件版本，
+// 该 BMC 的 FirmwareInventory 中并无 PCIeSwitch 条目，而 Fabrics/PCIeSwitchTopology_0/Switches 集合未实现（404）
 func (c *Collector) getPCIESwitchVersion(allFW []softwareItem) string {
-	// 方式1：从 FirmwareInventory 查找
+	// 方式1：从 FirmwareInventory 查找显式 PCIeSwitch 条目（其他平台）
 	for _, sv := range allFW {
 		if containsAny(sv.Id, "PCIeSwitch", "PCIESwitch") || containsAny(sv.Name, "PCIeSwitch", "PCIESwitch", "PCIe Switch") {
 			if sv.Version != "" {
@@ -269,7 +271,19 @@ func (c *Collector) getPCIESwitchVersion(allFW []softwareItem) string {
 		}
 	}
 
-	// 方式2：从 OEM 字段获取
+	// 方式2：NVLink 管理 NIC（即 Web UI PCIe Switch 页面展示的版本），排除 ERoT 条目
+	for _, sv := range allFW {
+		if containsAny(sv.Id, "ERoT", "EROT") {
+			continue
+		}
+		if containsAny(sv.Id, "NVLinkManagementNIC") || containsAny(sv.Name, "NVLinkManagementNIC") {
+			if sv.Version != "" {
+				return sv.Version
+			}
+		}
+	}
+
+	// 方式3：从 OEM 字段获取
 	pcieSwPaths := []string{
 		"Oem/Pegatroncorp/PCIeSwitch/FirmwareVersion",
 		"Oem/Pegatron/PCIeSwitch/FirmwareVersion",
@@ -306,24 +320,296 @@ func (c *Collector) getEROTVersion(allFW []softwareItem) string {
 	return ""
 }
 
-// collectNVSwitch 采集 NVSwitch 信息（兼容 CollectAll 任务接口）
+// collectNVSwitch 采集 NVSwitch 信息（按设备列出 + 代表性固件版本）
 func (c *Collector) collectNVSwitch() (model.NVSwitchInfo, error) {
 	allFW := c.getAllFirmwareInventory()
-	fwVersion := c.getNVSwitchVersion(allFW)
-	if fwVersion != "" {
-		return model.NVSwitchInfo{FirmwareVersion: fwVersion}, nil
+
+	info := model.NVSwitchInfo{}
+	info.Devices = c.collectNVSwitchDevices(allFW)
+	info.Count = len(info.Devices)
+
+	// 代表性版本：各设备版本一致时取该版本；不一致时告警并置空，避免静默掩盖差异
+	versions := make(map[string]bool)
+	for _, d := range info.Devices {
+		if d.FirmwareVersion != "" {
+			versions[d.FirmwareVersion] = true
+		}
 	}
-	return model.NVSwitchInfo{}, fmt.Errorf("未找到 NVSwitch 信息")
+	switch len(versions) {
+	case 1:
+		for v := range versions {
+			info.FirmwareVersion = v
+		}
+	case 0:
+		// 设备未携带版本（或未枚举到设备），回退到聚合查找
+		info.FirmwareVersion = c.getNVSwitchVersion(allFW)
+	default:
+		fmt.Printf("  ⚠️  NVSwitch 固件版本不一致（%d 种），详见各设备版本\n", len(versions))
+	}
+
+	if info.Count > 0 {
+		fmt.Printf("  🔍 采集到 %d 颗 NVSwitch\n", info.Count)
+		return info, nil
+	}
+	if info.FirmwareVersion != "" {
+		return info, nil
+	}
+	return info, fmt.Errorf("未找到 NVSwitch 信息")
 }
 
-// collectPCIESwitch 采集 PCIESwitch 信息
+// collectNVSwitchDevices 从 Chassis 资源枚举 NVSwitch 设备
+// NVIDIA HGX 系统下每颗 NVSwitch 是独立 Chassis（如 /Chassis/HGX_NVSwitch_0），
+// 其 ERoT 信任根是另一个 Chassis（HGX_ERoT_NVSwitch_0），必须排除
+func (c *Collector) collectNVSwitchDevices(allFW []softwareItem) []model.NVSwitchDevice {
+	// 候选路径：已发现的 Chassis + 硬编码 HGX 路径（应对 Chassis 集合枚举不稳定）
+	var paths []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	for _, cp := range c.chassisPaths {
+		if containsAny(cp, "NVSwitch") && !containsAny(cp, "ERoT", "EROT") {
+			add(cp)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		add(fmt.Sprintf("/redfish/v1/Chassis/HGX_NVSwitch_%d", i))
+	}
+
+	var devices []model.NVSwitchDevice
+	for _, chPath := range paths {
+		var chassis struct {
+			Id           string `json:"Id"`
+			Name         string `json:"Name"`
+			Model        string `json:"Model"`
+			SerialNumber string `json:"SerialNumber"`
+			PartNumber   string `json:"PartNumber"`
+			Manufacturer string `json:"Manufacturer"`
+			Status       struct {
+				Health string `json:"Health"`
+			} `json:"Status"`
+		}
+		if err := c.client.TryGet(chPath, &chassis); err != nil {
+			continue
+		}
+		// 路径存在但无设备身份信息时跳过
+		if chassis.SerialNumber == "" && chassis.Model == "" {
+			continue
+		}
+
+		name := chassis.Id
+		if name == "" {
+			name = chassis.Name
+		}
+		devices = append(devices, model.NVSwitchDevice{
+			Name:            name,
+			Model:           chassis.Model,
+			Manufacturer:    chassis.Manufacturer,
+			SerialNumber:    chassis.SerialNumber,
+			PartNumber:      chassis.PartNumber,
+			FirmwareVersion: findNVSwitchFirmwareVersion(chPath, chassis.Id, allFW),
+			Health:          chassis.Status.Health,
+		})
+	}
+	return devices
+}
+
+// findNVSwitchFirmwareVersion 为单颗 NVSwitch 匹配固件版本
+// 匹配策略：RelatedItem Chassis URI 精确匹配 > Id 后缀编号匹配；两者均排除 ERoT 条目
+func findNVSwitchFirmwareVersion(chassisPath, chassisId string, allFW []softwareItem) string {
+	for _, fw := range allFW {
+		if fw.Version == "" || containsAny(fw.Id, "ERoT", "EROT") {
+			continue
+		}
+		for _, rc := range fw.RelatedChassis {
+			if rc == chassisPath {
+				return fw.Version
+			}
+		}
+	}
+	// 回退：按设备编号匹配（如 HGX_NVSwitch_0 -> HGX_FW_NVSwitch_0）
+	if chassisId != "" {
+		for _, fw := range allFW {
+			if fw.Version == "" || containsAny(fw.Id, "ERoT", "EROT") {
+				continue
+			}
+			if containsAny(fw.Id, chassisId) {
+				return fw.Version
+			}
+		}
+	}
+	return ""
+}
+
+// collectPCIESwitch 采集 PCIe Switch 信息（按设备列出 + 与 Web UI 一致的代表性版本）
 func (c *Collector) collectPCIESwitch() (model.PCIESwitchInfo, error) {
 	allFW := c.getAllFirmwareInventory()
-	fwVersion := c.getPCIESwitchVersion(allFW)
-	if fwVersion != "" {
-		return model.PCIESwitchInfo{FirmwareVersion: fwVersion}, nil
+
+	info := model.PCIESwitchInfo{
+		FirmwareVersion: c.getPCIESwitchVersion(allFW),
 	}
-	return model.PCIESwitchInfo{}, fmt.Errorf("未找到 PCIESwitch 信息")
+	info.Devices = c.collectPCIESwitchDevices(allFW)
+	info.Count = len(info.Devices)
+
+	if info.Count > 0 {
+		fmt.Printf("  🔍 采集到 %d 个 PCIe Switch\n", info.Count)
+	}
+	if info.FirmwareVersion == "" && info.Count == 0 {
+		return info, fmt.Errorf("未找到 PCIESwitch 信息")
+	}
+	return info, nil
+}
+
+// collectPCIESwitchDevices 枚举 PCIe Switch 设备
+// 数据源二者并存：
+//  1. NVLink 管理 NIC Chassis（Web UI PCIe Switch 页面对应的设备）
+//  2. Redfish Fabrics 下 SwitchType 为 PCIe 的 Switch 资源（HGX 各 GPU 侧 ConnectX PCIe 交换单元）
+func (c *Collector) collectPCIESwitchDevices(allFW []softwareItem) []model.PCIESwitchDevice {
+	var devices []model.PCIESwitchDevice
+
+	// 来源1：NVLink 管理 NIC（排除 ERoT chassis）
+	nicCandidates := []string{}
+	for _, cp := range c.chassisPaths {
+		if !containsAny(cp, "NVLinkManagementNIC") || containsAny(cp, "ERoT", "EROT") {
+			continue
+		}
+		nicCandidates = append(nicCandidates, cp)
+	}
+	// 集合查询不稳定时的兜底路径
+	if len(nicCandidates) == 0 {
+		nicCandidates = append(nicCandidates, "/redfish/v1/Chassis/HGX_NVLinkManagementNIC_0")
+	}
+	for _, cp := range nicCandidates {
+		if d := c.readChassisAsPCIESwitch(cp, allFW); d != nil {
+			devices = append(devices, *d)
+		}
+	}
+
+	// 来源2：Fabrics 下的 PCIe Switch 资源
+	fabrics, _ := c.client.GetMembers("/redfish/v1/Fabrics")
+	for _, fabURI := range fabrics {
+		var fabric struct {
+			FabricType string `json:"FabricType"`
+			Switches   struct {
+				OdataID string `json:"@odata.id"`
+			} `json:"Switches"`
+		}
+		if err := c.client.TryGet(fabURI, &fabric); err != nil || fabric.Switches.OdataID == "" {
+			continue
+		}
+		if fabric.FabricType != "" && fabric.FabricType != "PCIe" {
+			continue
+		}
+		// 部分 BMC 会声明 Switches 链接但不提供该集合（返回 404），此时自然枚举为空
+		switches, _ := c.client.GetMembers(fabric.Switches.OdataID)
+		for _, swURI := range switches {
+			var sw struct {
+				Id              string `json:"Id"`
+				Name            string `json:"Name"`
+				SwitchType      string `json:"SwitchType"`
+				FirmwareVersion string `json:"FirmwareVersion"`
+				Status          struct {
+					Health string `json:"Health"`
+				} `json:"Status"`
+				Links struct {
+					Chassis struct {
+						OdataID string `json:"@odata.id"`
+					} `json:"Chassis"`
+				} `json:"Links"`
+			}
+			if err := c.client.TryGet(swURI, &sw); err != nil || sw.SwitchType != "PCIe" {
+				continue
+			}
+			dev := model.PCIESwitchDevice{
+				Name:            sw.Id,
+				FirmwareVersion: sw.FirmwareVersion,
+				Health:          sw.Status.Health,
+			}
+			if dev.Name == "" {
+				dev.Name = sw.Name
+			}
+			// 设备身份（型号/SN/PN）在关联的 Chassis 上
+			if chURI := sw.Links.Chassis.OdataID; chURI != "" {
+				var chassis struct {
+					Model        string `json:"Model"`
+					Manufacturer string `json:"Manufacturer"`
+					SerialNumber string `json:"SerialNumber"`
+					PartNumber   string `json:"PartNumber"`
+				}
+				if c.client.TryGet(chURI, &chassis) == nil {
+					dev.Model = chassis.Model
+					dev.Manufacturer = chassis.Manufacturer
+					dev.SerialNumber = chassis.SerialNumber
+					dev.PartNumber = chassis.PartNumber
+				}
+			}
+			devices = append(devices, dev)
+		}
+	}
+
+	return devices
+}
+
+// readChassisAsPCIESwitch 将一个 Chassis 读为 PCIe Switch 设备，固件版本从 FirmwareInventory 关联项匹配
+func (c *Collector) readChassisAsPCIESwitch(chPath string, allFW []softwareItem) *model.PCIESwitchDevice {
+	var chassis struct {
+		Id           string `json:"Id"`
+		Name         string `json:"Name"`
+		Model        string `json:"Model"`
+		Manufacturer string `json:"Manufacturer"`
+		SerialNumber string `json:"SerialNumber"`
+		PartNumber   string `json:"PartNumber"`
+		Status       struct {
+			Health string `json:"Health"`
+		} `json:"Status"`
+	}
+	if err := c.client.TryGet(chPath, &chassis); err != nil {
+		return nil
+	}
+	if chassis.SerialNumber == "" && chassis.Model == "" {
+		return nil
+	}
+	name := chassis.Id
+	if name == "" {
+		name = chassis.Name
+	}
+	return &model.PCIESwitchDevice{
+		Name:            name,
+		Model:           chassis.Model,
+		Manufacturer:    chassis.Manufacturer,
+		SerialNumber:    chassis.SerialNumber,
+		PartNumber:      chassis.PartNumber,
+		FirmwareVersion: findFirmwareVersionForChassis(chPath, chassis.Id, allFW),
+		Health:          chassis.Status.Health,
+	}
+}
+
+// findFirmwareVersionForChassis 为指定 Chassis 匹配 FirmwareInventory 版本（排除 ERoT 条目）
+func findFirmwareVersionForChassis(chassisPath, chassisId string, allFW []softwareItem) string {
+	for _, fw := range allFW {
+		if fw.Version == "" || containsAny(fw.Id, "ERoT", "EROT") {
+			continue
+		}
+		for _, rc := range fw.RelatedChassis {
+			if rc == chassisPath {
+				return fw.Version
+			}
+		}
+	}
+	if chassisId != "" {
+		for _, fw := range allFW {
+			if fw.Version == "" || containsAny(fw.Id, "ERoT", "EROT") {
+				continue
+			}
+			if containsAny(fw.Id, chassisId) {
+				return fw.Version
+			}
+		}
+	}
+	return ""
 }
 
 type softwareItem struct {
