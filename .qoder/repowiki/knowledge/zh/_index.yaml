@@ -3,11 +3,11 @@ schema_version: 1
 locale: zh-CN
 branch: main
 nodes_managed: true
-exported_at: "2026-08-03T08:35:38Z"
+exported_at: "2026-08-03T09:34:58Z"
 modules:
     "":
-        dir_name: uro-bmc BMC 硬件信息采集工具
-        title: uro-bmc BMC 硬件信息采集工具
+        dir_name: uro-bmc 服务器硬件信息采集工具
+        title: uro-bmc 服务器硬件信息采集工具
         scope:
             - README.md
             - go.mod
@@ -31,8 +31,8 @@ modules:
         related_to:
             - path: collector
     collector:
-        dir_name: BMC Redfish 硬件信息采集器
-        title: BMC Redfish 硬件信息采集器
+        dir_name: Redfish 硬件信息采集器
+        title: Redfish 硬件信息采集器
         scope:
             - pkg/collector/
         source_files: []
