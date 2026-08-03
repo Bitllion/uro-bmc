@@ -1,29 +1,48 @@
 package collector
 
 import (
+	"fmt"
+	"strings"
+
 	"uro-bmc/pkg/model"
 )
 
-// collectStorage 采集硬盘信息
+// collectStorage 采集硬盘信息（只保留真实存储盘，过滤所有 USB 设备）
+// 型号/序列号/固件版本优先取自 Storage.StorageControllers，容量与协议取自 Drive 资源
 func (c *Collector) collectStorage() ([]model.DriveInfo, error) {
 	var drives []model.DriveInfo
-
-	// 方式1：从 Storage 集合获取
-	storagePaths := []string{
-		c.systemPath + "/Storage",
-		c.systemPath + "/SimpleStorage",
+	seen := make(map[string]bool)
+	appendDrive := func(d model.DriveInfo) {
+		key := d.SerialNumber
+		if key == "" {
+			key = d.Model + "|" + d.Name
+		}
+		if key == "|" || seen[key] {
+			return
+		}
+		seen[key] = true
+		drives = append(drives, d)
 	}
-	for _, storagePath := range storagePaths {
-		members, err := c.client.GetMembers(storagePath)
+
+	// 方式1：Storage 资源（标准 Drives 引用 + StorageControllers 元数据）
+	for _, stURI := range c.discoverStorageUnits() {
+		for _, d := range c.readStorageUnit(stURI) {
+			appendDrive(d)
+		}
+	}
+
+	// 方式2：SimpleStorage 内联设备（部分 BMC 仅提供该视图）
+	simplePaths := []string{c.systemPath + "/SimpleStorage"}
+	for _, cp := range c.chassisPaths {
+		simplePaths = append(simplePaths, cp+"/SimpleStorage")
+	}
+	for _, basePath := range simplePaths {
+		members, err := c.client.GetMembers(basePath)
 		if err != nil {
 			continue
 		}
-
-		for _, storageURI := range members {
-			var storage struct {
-				Drives []struct {
-					OdataID string `json:"@odata.id"`
-				} `json:"Drives"`
+		for _, uri := range members {
+			var simple struct {
 				Devices []struct {
 					Name          string `json:"Name"`
 					Model         string `json:"Model"`
@@ -31,102 +50,328 @@ func (c *Collector) collectStorage() ([]model.DriveInfo, error) {
 					Manufacturer  string `json:"Manufacturer"`
 					CapacityBytes int64  `json:"CapacityBytes"`
 					Status        struct {
-						Health string `json:"Health"`
-						State  string `json:"State"`
+						State string `json:"State"`
 					} `json:"Status"`
 				} `json:"Devices"`
 			}
-			if err := c.client.TryGet(storageURI, &storage); err != nil {
+			if err := c.client.TryGet(uri, &simple); err != nil {
 				continue
 			}
-
-			// 标准 Storage 使用 Drives 引用
-			for _, driveRef := range storage.Drives {
-				var drive struct {
-					Model         string `json:"Model"`
-					SerialNumber  string `json:"SerialNumber"`
-					CapacityBytes int64  `json:"CapacityBytes"`
-					Protocol      string `json:"Protocol"`
-				}
-				if err := c.client.TryGet(driveRef.OdataID, &drive); err != nil {
+			for _, dev := range simple.Devices {
+				if dev.Status.State == "Absent" || isUSBStorage(dev.Name, dev.Model, dev.Manufacturer) {
 					continue
 				}
-				capGB := float64(drive.CapacityBytes) / (1024 * 1024 * 1024)
-				drives = append(drives, model.DriveInfo{
-					Model:        drive.Model,
-					SerialNumber: drive.SerialNumber,
-					CapacityGB:   capGB,
-					Protocol:     drive.Protocol,
-				})
-			}
-
-			// SimpleStorage 使用 Devices 内联数据
-			for _, dev := range storage.Devices {
-				if dev.Status.State == "Absent" {
+				if !hasStorageIdentity(dev.Model, dev.SerialNumber) {
 					continue
 				}
-				capGB := float64(dev.CapacityBytes) / (1024 * 1024 * 1024)
-				drives = append(drives, model.DriveInfo{
-					Model:        dev.Model,
-					SerialNumber: dev.SerialNumber,
-					CapacityGB:   capGB,
+				appendDrive(model.DriveInfo{
+					Name:         dev.Name,
+					Model:        normalizeStorageField(dev.Model),
+					SerialNumber: normalizeStorageField(dev.SerialNumber),
+					CapacityGB:   bytesToGB(dev.CapacityBytes),
 				})
 			}
 		}
-		if len(drives) > 0 {
-			return drives, nil
-		}
 	}
 
-	// 如果标准路径没获取到，尝试其他路径
-	if len(drives) == 0 {
-		drives = c.collectDrivesFromChassis()
+	if len(drives) > 0 {
+		fmt.Printf("  🔍 采集到 %d 块硬盘（已过滤 USB 设备）\n", len(drives))
 	}
-
 	return drives, nil
 }
 
-// collectDrivesFromChassis 从 Chassis 资源获取硬盘信息（部分 BMC 支持）
-func (c *Collector) collectDrivesFromChassis() []model.DriveInfo {
-	var drives []model.DriveInfo
+// discoverStorageUnits 汇总可访问的 Storage 资源 URI
+// 部分 AMI BMC 的 Storage 集合返回 404 或空列表，但单个 StorageUnit 资源可正常访问，
+// 因此需要从 Chassis.Links.Drives 反查，并保留按命名直接探测的兜底手段
+func (c *Collector) discoverStorageUnits() []string {
+	var order []string
+	set := make(map[string]bool)
+	add := func(uri string) {
+		if uri != "" && !set[uri] {
+			set[uri] = true
+			order = append(order, uri)
+		}
+	}
 
-	chassisMembers, _ := c.client.GetMembers("/redfish/v1/Chassis")
-	for _, chassisURI := range chassisMembers {
-		storageURI := chassisURI + "/Storage"
-		storageMembers, err := c.client.GetMembers(storageURI)
+	// 来源1：Storage 集合（System 与 Chassis 两处）
+	collections := []string{c.systemPath + "/Storage"}
+	for _, cp := range c.chassisPaths {
+		collections = append(collections, cp+"/Storage")
+	}
+	for _, path := range collections {
+		members, err := c.client.GetMembers(path)
 		if err != nil {
 			continue
 		}
-		for _, stURI := range storageMembers {
-			var storage struct {
+		for _, m := range members {
+			add(m)
+		}
+	}
+
+	// 来源2：Chassis.Links.Drives 反查所属 Storage 资源
+	for _, chURI := range c.storageChassisCandidates() {
+		var chassis struct {
+			Links struct {
 				Drives []struct {
 					OdataID string `json:"@odata.id"`
 				} `json:"Drives"`
-			}
-			if err := c.client.TryGet(stURI, &storage); err != nil {
-				continue
-			}
-			for _, driveRef := range storage.Drives {
-				var drive struct {
-					Model         string `json:"Model"`
-					SerialNumber  string `json:"SerialNumber"`
-					CapacityBytes int64  `json:"CapacityBytes"`
-					Protocol      string `json:"Protocol"`
-				}
-				if err := c.client.TryGet(driveRef.OdataID, &drive); err != nil {
-					continue
-				}
-				capGB := float64(drive.CapacityBytes) / (1024 * 1024 * 1024)
-				drives = append(drives, model.DriveInfo{
-					Model:        drive.Model,
-					SerialNumber: drive.SerialNumber,
-					CapacityGB:   capGB,
-					Protocol:     drive.Protocol,
-				})
-			}
+			} `json:"Links"`
+		}
+		if err := c.client.TryGet(chURI, &chassis); err != nil {
+			continue
+		}
+		for _, d := range chassis.Links.Drives {
+			add(storageURIFromDriveURI(d.OdataID))
 		}
 	}
-	return drives
+
+	// 来源3：按 AMI 命名直接探测（集合与 Chassis 链接均不可用时）
+	if len(order) == 0 {
+		miss := 0
+		for i := 0; i < 32 && miss < 4; i++ {
+			uri := fmt.Sprintf("%s/Storage/StorageUnit_%d", c.systemPath, i)
+			var probe struct {
+				Id string `json:"Id"`
+			}
+			if err := c.client.TryGet(uri, &probe); err != nil || probe.Id == "" {
+				miss++
+				continue
+			}
+			miss = 0
+			add(uri)
+		}
+	}
+
+	return order
+}
+
+// storageChassisCandidates 返回可能挂载硬盘的 Chassis 路径
+// Chassis 集合在部分 BMC 上返回空列表，需补充常见 ID 兜底
+func (c *Collector) storageChassisCandidates() []string {
+	var candidates []string
+	set := make(map[string]bool)
+	for _, cp := range c.chassisPaths {
+		// HGX 加速器机箱不挂载系统盘，跳过以减少无效请求
+		if containsAny(cp, "HGX_") {
+			continue
+		}
+		if !set[cp] {
+			set[cp] = true
+			candidates = append(candidates, cp)
+		}
+	}
+	for _, id := range []string{"Self", "1"} {
+		uri := "/redfish/v1/Chassis/" + id
+		if !set[uri] {
+			set[uri] = true
+			candidates = append(candidates, uri)
+		}
+	}
+	return candidates
+}
+
+// readStorageUnit 解析单个 Storage 资源，返回其中的真实存储盘
+func (c *Collector) readStorageUnit(uri string) []model.DriveInfo {
+	var storage struct {
+		StorageControllers []struct {
+			Name                         string   `json:"Name"`
+			Model                        string   `json:"Model"`
+			SerialNumber                 string   `json:"SerialNumber"`
+			FirmwareVersion              string   `json:"FirmwareVersion"`
+			Manufacturer                 string   `json:"Manufacturer"`
+			SupportedDeviceProtocols     []string `json:"SupportedDeviceProtocols"`
+			SupportedControllerProtocols []string `json:"SupportedControllerProtocols"`
+		} `json:"StorageControllers"`
+		Drives []struct {
+			OdataID string `json:"@odata.id"`
+		} `json:"Drives"`
+		Devices []struct {
+			Name          string `json:"Name"`
+			Model         string `json:"Model"`
+			SerialNumber  string `json:"SerialNumber"`
+			Manufacturer  string `json:"Manufacturer"`
+			CapacityBytes int64  `json:"CapacityBytes"`
+			Status        struct {
+				State string `json:"State"`
+			} `json:"Status"`
+		} `json:"Devices"`
+	}
+	if err := c.client.TryGet(uri, &storage); err != nil {
+		return nil
+	}
+
+	// 控制器提供型号/序列号/固件版本，USB 控制器整体排除
+	type controllerInfo struct {
+		name, modelName, serial, firmware string
+	}
+	var controllers []controllerInfo
+	for _, sc := range storage.StorageControllers {
+		protocols := append(append([]string{}, sc.SupportedDeviceProtocols...), sc.SupportedControllerProtocols...)
+		if isUSBStorage(sc.Name, sc.Model, sc.Manufacturer) || hasUSBProtocol(protocols) {
+			continue
+		}
+		controllers = append(controllers, controllerInfo{
+			name:      sc.Name,
+			modelName: normalizeStorageField(sc.Model),
+			serial:    normalizeStorageField(sc.SerialNumber),
+			firmware:  normalizeStorageField(sc.FirmwareVersion),
+		})
+	}
+
+	var result []model.DriveInfo
+	usedController := make(map[int]bool)
+	for _, ref := range storage.Drives {
+		d := c.readDrive(ref.OdataID)
+		if d == nil {
+			continue
+		}
+		// 同一 Storage 单元内按顺序与控制器配对（NVMe 场景通常 1:1）
+		if idx := len(result); idx < len(controllers) {
+			ctrl := controllers[idx]
+			usedController[idx] = true
+			if d.Model == "" {
+				d.Model = ctrl.modelName
+			}
+			if d.SerialNumber == "" {
+				d.SerialNumber = ctrl.serial
+			}
+			if d.FirmwareVersion == "" {
+				d.FirmwareVersion = ctrl.firmware
+			}
+			if ctrl.name != "" {
+				d.Name = ctrl.name
+			}
+		}
+		if !hasStorageIdentity(d.Model, d.SerialNumber) {
+			continue
+		}
+		result = append(result, *d)
+	}
+
+	// 控制器已上报完整身份但无对应 Drive 资源时，直接采用控制器数据
+	for idx, ctrl := range controllers {
+		if usedController[idx] || !hasStorageIdentity(ctrl.modelName, ctrl.serial) {
+			continue
+		}
+		result = append(result, model.DriveInfo{
+			Name:            ctrl.name,
+			Model:           ctrl.modelName,
+			SerialNumber:    ctrl.serial,
+			FirmwareVersion: ctrl.firmware,
+		})
+	}
+
+	// 少数 BMC 把设备内联在 Storage 资源的 Devices 字段中
+	for _, dev := range storage.Devices {
+		if dev.Status.State == "Absent" || isUSBStorage(dev.Name, dev.Model, dev.Manufacturer) {
+			continue
+		}
+		if !hasStorageIdentity(dev.Model, dev.SerialNumber) {
+			continue
+		}
+		result = append(result, model.DriveInfo{
+			Name:         dev.Name,
+			Model:        normalizeStorageField(dev.Model),
+			SerialNumber: normalizeStorageField(dev.SerialNumber),
+			CapacityGB:   bytesToGB(dev.CapacityBytes),
+		})
+	}
+
+	return result
+}
+
+// readDrive 解析单个 Drive 资源，USB 盘返回 nil
+func (c *Collector) readDrive(uri string) *model.DriveInfo {
+	var drive struct {
+		Id              string `json:"Id"`
+		Name            string `json:"Name"`
+		Model           string `json:"Model"`
+		SerialNumber    string `json:"SerialNumber"`
+		Manufacturer    string `json:"Manufacturer"`
+		FirmwareVersion string `json:"FirmwareVersion"`
+		Revision        string `json:"Revision"`
+		MediaType       string `json:"MediaType"`
+		Protocol        string `json:"Protocol"`
+		CapacityBytes   int64  `json:"CapacityBytes"`
+		Status          struct {
+			State string `json:"State"`
+		} `json:"Status"`
+	}
+	if err := c.client.TryGet(uri, &drive); err != nil {
+		return nil
+	}
+	if drive.Status.State == "Absent" {
+		return nil
+	}
+	if hasUSBProtocol([]string{drive.Protocol}) || isUSBStorage(drive.Id, drive.Name, drive.Model, uri) {
+		return nil
+	}
+	return &model.DriveInfo{
+		Name:            drive.Id,
+		Model:           normalizeStorageField(drive.Model),
+		SerialNumber:    normalizeStorageField(drive.SerialNumber),
+		FirmwareVersion: normalizeStorageField(drive.FirmwareVersion),
+		CapacityGB:      bytesToGB(drive.CapacityBytes),
+		Protocol:        drive.Protocol,
+	}
+}
+
+// storageURIFromDriveURI 由 Drive URI 反推所属 Storage 资源 URI
+// 如 .../Storage/StorageUnit_3/Drives/NVMe_Device1_NSID1 -> .../Storage/StorageUnit_3
+func storageURIFromDriveURI(driveURI string) string {
+	idx := strings.LastIndex(driveURI, "/Drives/")
+	if idx <= 0 {
+		return ""
+	}
+	return driveURI[:idx]
+}
+
+// isUSBStorage 判断字段中是否出现 USB 标识
+func isUSBStorage(fields ...string) bool {
+	for _, f := range fields {
+		if containsAny(f, "USB", "Usb", "usb") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUSBProtocol 判断协议列表中是否包含 USB
+func hasUSBProtocol(protocols []string) bool {
+	for _, p := range protocols {
+		if equalFold(p, "USB") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasStorageIdentity 判断型号或序列号是否为有效值（BMC 常以 N/A 占位）
+func hasStorageIdentity(modelName, serial string) bool {
+	return normalizeStorageField(modelName) != "" || normalizeStorageField(serial) != ""
+}
+
+// normalizeStorageField 清理 BMC 占位值，返回空字符串
+func normalizeStorageField(v string) string {
+	v = strings.TrimSpace(v)
+	switch {
+	case v == "",
+		equalFold(v, "N/A"),
+		equalFold(v, "NA"),
+		equalFold(v, "Not Available"),
+		equalFold(v, "Unknown"),
+		equalFold(v, "None"):
+		return ""
+	}
+	return v
+}
+
+// bytesToGB 字节转 GB（按 1024 进制）
+func bytesToGB(b int64) float64 {
+	if b <= 0 {
+		return 0
+	}
+	return float64(b) / (1024 * 1024 * 1024)
 }
 
 // collectNetwork 采集网卡信息（重点筛选 Mellanox 网卡）

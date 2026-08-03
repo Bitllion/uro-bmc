@@ -1,6 +1,6 @@
 schema_version: 1
 module_path: client
-title: BMC 客户端（AMI Web API 与 Redfish）
+title: BMC HTTP 客户端封装（AMI Web & Redfish）
 scope:
     - pkg/client/
 source_files: []

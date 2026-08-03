@@ -115,12 +115,14 @@ type PCIESwitchDevice struct {
 	Health          string `json:"health,omitempty"`
 }
 
-// DriveInfo 硬盘信息
+// DriveInfo 硬盘信息（仅包含真实存储盘，USB 设备不计入）
 type DriveInfo struct {
-	Model        string  `json:"model"`
-	SerialNumber string  `json:"serial_number"`
-	CapacityGB   float64 `json:"capacity_gb,omitempty"`
-	Protocol     string  `json:"protocol,omitempty"`
+	Name            string  `json:"name,omitempty"` // 控制器/设备标识，如 NVMe_Controller_5
+	Model           string  `json:"model"`
+	SerialNumber    string  `json:"serial_number"`
+	FirmwareVersion string  `json:"firmware_version,omitempty"`
+	CapacityGB      float64 `json:"capacity_gb,omitempty"`
+	Protocol        string  `json:"protocol,omitempty"`
 }
 
 // NICInfo 网卡信息

@@ -3,7 +3,7 @@ schema_version: 1
 locale: zh-CN
 branch: main
 nodes_managed: true
-exported_at: "2026-08-03T04:13:52Z"
+exported_at: "2026-08-03T08:35:38Z"
 modules:
     "":
         dir_name: uro-bmc BMC 硬件信息采集工具
@@ -17,11 +17,12 @@ modules:
         children:
             - client
             - collector
+            - model
         depends_on: []
         related_to: []
     client:
-        dir_name: BMC 客户端（AMI Web API 与 Redfish）
-        title: BMC 客户端（AMI Web API 与 Redfish）
+        dir_name: BMC HTTP 客户端封装（AMI Web & Redfish）
+        title: BMC HTTP 客户端封装（AMI Web & Redfish）
         scope:
             - pkg/client/
         source_files: []
@@ -39,3 +40,14 @@ modules:
         depends_on: []
         related_to:
             - path: client
+            - path: model
+    model:
+        dir_name: 服务器硬件信息采集数据模型
+        title: 服务器硬件信息采集数据模型
+        scope:
+            - pkg/model/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: collector

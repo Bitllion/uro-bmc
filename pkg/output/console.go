@@ -127,9 +127,12 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 
 	fmt.Printf("   硬盘:   %d 块\n", len(info.Drives))
 	for i, d := range info.Drives {
-		fmt.Printf("     [%d] %s (SN: %s", i+1, valueOrNA(d.Model), valueOrNA(d.SerialNumber))
+		fmt.Printf("     [%d] %s (SN: %s, FW: %s", i+1, valueOrNA(d.Model), valueOrNA(d.SerialNumber), valueOrNA(d.FirmwareVersion))
 		if d.CapacityGB > 0 {
 			fmt.Printf(", %.0f GB", d.CapacityGB)
+		}
+		if d.Protocol != "" {
+			fmt.Printf(", %s", d.Protocol)
 		}
 		fmt.Println(")")
 	}
