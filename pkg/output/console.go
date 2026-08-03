@@ -139,7 +139,15 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 
 	fmt.Printf("   网卡:   %d 块\n", len(info.NICs))
 	for i, nic := range info.NICs {
-		fmt.Printf("     [%d] %s (SN: %s, PN: %s)\n", i+1, valueOrNA(nic.Model), valueOrNA(nic.SerialNumber), valueOrNA(nic.PartNumber))
+		fmt.Printf("     [%d] %s", i+1, valueOrNA(nic.Model))
+		if nic.Name != "" {
+			fmt.Printf(" @%s", nic.Name)
+		}
+		fmt.Printf(" (SN: %s, PN: %s", valueOrNA(nic.SerialNumber), valueOrNA(nic.PartNumber))
+		if nic.Manufacturer != "" {
+			fmt.Printf(", %s", nic.Manufacturer)
+		}
+		fmt.Println(")")
 	}
 
 	// 传感器状态
@@ -208,6 +216,8 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 		}
 	}
 
+	printPower(&info.Power)
+
 	// 采集结果
 	fmt.Println("\n📝 采集结果:")
 	hasErr := false
@@ -229,4 +239,55 @@ func valueOrNA(v string) string {
 		return "N/A"
 	}
 	return v
+}
+
+// printPower 输出功耗信息摘要
+func printPower(p *model.PowerInfo) {
+	if p == nil || (p.PresentWatts == 0 && p.LimitWatts == 0 && p.AllowableMaxWatts == 0 && len(p.Domains) == 0) {
+		return
+	}
+	fmt.Println("\n⚡ 功耗:")
+	if p.Source != "" {
+		fmt.Printf("   当前功耗:   %s (来源: %s)\n", wattsOrNA(p.PresentWatts), p.Source)
+	} else {
+		fmt.Printf("   当前功耗:   %s\n", wattsOrNA(p.PresentWatts))
+	}
+	avg := wattsOrNA(p.AverageWatts)
+	max := wattsOrNA(p.MaxWatts)
+	if p.IntervalMinutes > 0 && (p.AverageWatts > 0 || p.MaxWatts > 0) {
+		fmt.Printf("   平均功耗:   %s\n", avg)
+		fmt.Printf("   峰值功耗:   %s  (统计窗口: %d 分钟)\n", max, p.IntervalMinutes)
+	} else {
+		fmt.Printf("   平均功耗:   %s\n", avg)
+		fmt.Printf("   峰值功耗:   %s\n", max)
+	}
+	if p.LimitWatts > 0 {
+		fmt.Printf("   功耗上限:   %.0f W", p.LimitWatts)
+		if p.AllowableMinWatts > 0 && p.AllowableMaxWatts > 0 {
+			fmt.Printf(" (允许范围: %.0f ~ %.0f W", p.AllowableMinWatts, p.AllowableMaxWatts)
+			if p.ControlMode != "" {
+				fmt.Printf(", 模式: %s", p.ControlMode)
+			}
+			fmt.Print(")")
+		} else if p.ControlMode != "" {
+			fmt.Printf(" (模式: %s)", p.ControlMode)
+		}
+		fmt.Println()
+	} else if p.AllowableMaxWatts > 0 {
+		fmt.Printf("   额定上限:   %.0f W\n", p.AllowableMaxWatts)
+	}
+	if len(p.Domains) > 1 {
+		fmt.Println("   功耗域明细:")
+		for _, d := range p.Domains {
+			fmt.Printf("     - %s: %s\n", d.Name, wattsOrNA(d.PresentWatts))
+		}
+	}
+}
+
+// wattsOrNA 功耗值为 0 时显示 N/A
+func wattsOrNA(w float64) string {
+	if w <= 0 {
+		return "N/A"
+	}
+	return fmt.Sprintf("%.0f W", w)
 }

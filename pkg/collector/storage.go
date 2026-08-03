@@ -436,7 +436,171 @@ func (c *Collector) collectNetwork() ([]model.NICInfo, error) {
 		}
 	}
 
+	// 方式3：从主机 PCIe 设备识别网卡（NetworkAdapters/EthernetInterfaces 均无数据时）
+	// 该 AMI BMC 的 NetworkAdapters 不暴露型号/序列号，改从 System.PCIeDevices 按
+	// VendorID:DeviceID 识别网卡型号；序列号/固件写在网卡 VPD 中，带外无法读取，留空。
+	if pnics := c.collectNICsFromPCIeDevices(); len(pnics) > 0 {
+		fmt.Printf("  🔍 从 PCIe 设备识别到 %d 块网卡（SN/固件带外不可读）\n", len(pnics))
+		return pnics, nil
+	}
+
 	return nics, nil
+}
+
+// collectNICsFromPCIeDevices 从主机 PCIe 设备列表识别网卡
+// AMI 平台上 /Chassis/{id}/PCIeDevices 集合本身不可枚举，但 System.PCIeDevices 数组
+// 列出了全部主机可见 PCIe 设备的引用，逐个读取按 Description=Network 过滤即可。
+func (c *Collector) collectNICsFromPCIeDevices() []model.NICInfo {
+	var sys struct {
+		PCIeDevices []struct {
+			OdataID string `json:"@odata.id"`
+		} `json:"PCIeDevices"`
+	}
+	if err := c.client.TryGet(c.systemPath, &sys); err != nil || len(sys.PCIeDevices) == 0 {
+		return nil
+	}
+
+	var nics []model.NICInfo
+	seen := make(map[string]bool)
+	for _, ref := range sys.PCIeDevices {
+		var dev struct {
+			Id           string `json:"Id"`
+			Manufacturer string `json:"Manufacturer"`
+			Description  string `json:"Description"`
+		}
+		if err := c.client.TryGet(ref.OdataID, &dev); err != nil {
+			continue
+		}
+		// 仅保留网卡设备，排除 PCIe 桥（Bridge Device）等
+		if !containsAny(dev.Description, "Network", "network") {
+			continue
+		}
+
+		vendor, device := parseVendorDevice(dev.Manufacturer)
+		if vendor == "" {
+			// 回退：从 PCIeFunctions 读取标准 VendorId/DeviceId
+			vendor, device = c.pcieFunctionVendorDevice(ref.OdataID)
+		}
+
+		modelName, mfr := nicModelFromID(vendor, device)
+		if modelName == "" {
+			continue
+		}
+		if seen[dev.Id] {
+			continue
+		}
+		seen[dev.Id] = true
+		nics = append(nics, model.NICInfo{
+			Name:         formatPCIAddress(dev.Id),
+			Model:        modelName,
+			Manufacturer: mfr,
+		})
+	}
+	return nics
+}
+
+// pcieFunctionVendorDevice 读取 PCIeDevice 首个功能的 VendorId/DeviceId（形如 0x15B3）
+func (c *Collector) pcieFunctionVendorDevice(deviceURI string) (vendor, device string) {
+	members, err := c.client.GetMembers(deviceURI + "/PCIeFunctions")
+	if err != nil || len(members) == 0 {
+		return "", ""
+	}
+	var fn struct {
+		VendorId string `json:"VendorId"`
+		DeviceId string `json:"DeviceId"`
+	}
+	if err := c.client.TryGet(members[0], &fn); err != nil {
+		return "", ""
+	}
+	return normalizeHexID(fn.VendorId), normalizeHexID(fn.DeviceId)
+}
+
+// parseVendorDevice 解析 AMI 拼接式 Manufacturer 字段（形如 15B31021 = 厂商+设备）
+func parseVendorDevice(manufacturer string) (vendor, device string) {
+	m := strings.TrimSpace(manufacturer)
+	if len(m) != 8 || !isHexString(m) {
+		return "", ""
+	}
+	return strings.ToUpper(m[:4]), strings.ToUpper(m[4:])
+}
+
+// nicModelFromID 按 PCI VendorID:DeviceID 映射网卡型号与制造商
+func nicModelFromID(vendor, device string) (modelName, manufacturer string) {
+	switch strings.ToUpper(vendor) {
+	case "15B3": // Mellanox / NVIDIA
+		manufacturer = "NVIDIA/Mellanox"
+		switch strings.ToUpper(device) {
+		case "1017":
+			modelName = "ConnectX-5"
+		case "1019":
+			modelName = "ConnectX-5 Ex"
+		case "101B":
+			modelName = "ConnectX-6"
+		case "101D":
+			modelName = "ConnectX-6 Dx"
+		case "101F":
+			modelName = "ConnectX-6 Lx"
+		case "1021":
+			modelName = "ConnectX-7"
+		case "1023":
+			modelName = "ConnectX-8"
+		default:
+			modelName = "Mellanox NIC (15B3:" + strings.ToUpper(device) + ")"
+		}
+	case "8086": // Intel
+		manufacturer = "Intel"
+		switch strings.ToUpper(device) {
+		case "1521":
+			modelName = "Intel I350"
+		case "1563":
+			modelName = "Intel X550"
+		default:
+			modelName = "Intel NIC (8086:" + strings.ToUpper(device) + ")"
+		}
+	default:
+		if vendor != "" {
+			manufacturer = vendor
+			modelName = vendor + ":" + device
+		}
+	}
+	return modelName, manufacturer
+}
+
+// formatPCIAddress 将 AMI 的 PCIe 设备 Id（形如 00_91_00 = 段_总线_设备）
+// 格式化为标准 PCI 地址（域:总线:设备.功能，如 0000:91:00.0）
+func formatPCIAddress(id string) string {
+	parts := strings.Split(id, "_")
+	if len(parts) != 3 {
+		return id // 非预期格式，原样返回
+	}
+	domain := strings.ToLower(parts[0])
+	for len(domain) < 4 {
+		domain = "0" + domain
+	}
+	return fmt.Sprintf("%s:%s:%s.0", domain, strings.ToLower(parts[1]), strings.ToLower(parts[2]))
+}
+
+// normalizeHexID 归一化十六进制 ID：去掉 0x 前缀并转大写（如 0x15b3 -> 15B3）
+func normalizeHexID(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "0x")
+	v = strings.TrimPrefix(v, "0X")
+	return strings.ToUpper(v)
+}
+
+// isHexString 判断字符串是否全部为十六进制字符
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // parseNetworkAdapter 解析网络适配器及其功能

@@ -17,6 +17,7 @@ type ServerInfo struct {
 	PCIESwitch     PCIESwitchInfo `json:"pcieswitch,omitempty"`
 	Drives         []DriveInfo    `json:"drives"`
 	NICs           []NICInfo      `json:"nics"`
+	Power          PowerInfo      `json:"power,omitempty"`
 	Sensors        SensorData     `json:"sensors"`
 }
 
@@ -127,10 +128,42 @@ type DriveInfo struct {
 
 // NICInfo 网卡信息
 type NICInfo struct {
+	Name         string `json:"name,omitempty"` // PCIe 位置标识（BDF），如 00_91_00
 	Model        string `json:"model"`
 	SerialNumber string `json:"serial_number"`
 	PartNumber   string `json:"part_number"`
 	Manufacturer string `json:"manufacturer,omitempty"`
+}
+
+// PowerInfo 服务器功耗信息汇总
+// 顶层字段为主功耗域（当前功耗最大的 Chassis，代表整机/整托盘功耗）的读数，
+// Domains 保留各功耗域明细。平均/峰值功耗仅在 BMC 提供时才有值（部分 BMC 不支持）。
+type PowerInfo struct {
+	PresentWatts      float64       `json:"present_watts,omitempty"`       // 当前功耗
+	AverageWatts      float64       `json:"average_watts,omitempty"`       // 平均功耗（BMC 提供时）
+	MaxWatts          float64       `json:"max_watts,omitempty"`           // 峰值功耗（BMC 提供时）
+	MinWatts          float64       `json:"min_watts,omitempty"`           // 最小功耗（BMC 提供时）
+	IntervalMinutes   int           `json:"interval_minutes,omitempty"`    // 平均/峰值统计窗口（分钟）
+	LimitWatts        float64       `json:"limit_watts,omitempty"`         // 当前功耗上限设定（Power Cap）
+	AllowableMaxWatts float64       `json:"allowable_max_watts,omitempty"` // 允许配置的最大功耗上限
+	AllowableMinWatts float64       `json:"allowable_min_watts,omitempty"` // 允许配置的最小功耗上限
+	ControlMode       string        `json:"control_mode,omitempty"`        // 功耗控制模式
+	Source            string        `json:"source,omitempty"`              // 主功耗数据来源（Chassis 名）
+	Domains           []PowerDomain `json:"domains,omitempty"`             // 各功耗域明细
+}
+
+// PowerDomain 单个功耗域（对应一个 Chassis 的功耗读数）
+type PowerDomain struct {
+	Name              string  `json:"name"`
+	PresentWatts      float64 `json:"present_watts,omitempty"`
+	AverageWatts      float64 `json:"average_watts,omitempty"`
+	MaxWatts          float64 `json:"max_watts,omitempty"`
+	MinWatts          float64 `json:"min_watts,omitempty"`
+	IntervalMinutes   int     `json:"interval_minutes,omitempty"`
+	LimitWatts        float64 `json:"limit_watts,omitempty"`
+	AllowableMaxWatts float64 `json:"allowable_max_watts,omitempty"`
+	AllowableMinWatts float64 `json:"allowable_min_watts,omitempty"`
+	ControlMode       string  `json:"control_mode,omitempty"`
 }
 
 // SensorData 传感器和监控数据

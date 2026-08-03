@@ -151,6 +151,14 @@ func (col *Collector) CollectAll() (*model.ServerInfo, []model.CollectionResult)
 			info.Sensors = sensors
 			return nil
 		}},
+		{"功耗信息", func() error {
+			power, err := col.collectPower()
+			if err != nil {
+				return err
+			}
+			info.Power = power
+			return nil
+		}},
 	}
 
 	var wg sync.WaitGroup
