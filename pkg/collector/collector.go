@@ -12,14 +12,20 @@ import (
 // Collector 负责从 BMC 采集服务器硬件信息
 type Collector struct {
 	client       *client.RedfishClient
-	systemPath   string   // 发现的主 System 资源路径，如 /redfish/v1/Systems/System_0
-	chassisPaths []string // 发现的 Chassis 资源路径列表
-	managerPaths []string // 发现的 Manager 资源路径列表
+	amiClient    *client.AMIWebClient // AMI Web API 客户端（Redfish 缺失数据的回退源，可为 nil）
+	systemPath   string               // 发现的主 System 资源路径，如 /redfish/v1/Systems/System_0
+	chassisPaths []string             // 发现的 Chassis 资源路径列表
+	managerPaths []string             // 发现的 Manager 资源路径列表
 }
 
 // New 创建一个 Collector 实例
 func New(c *client.RedfishClient) *Collector {
 	return &Collector{client: c}
+}
+
+// SetAMIClient 设置 AMI Web API 客户端（可选，用于 Redfish 缺失数据的回退采集）
+func (col *Collector) SetAMIClient(ami *client.AMIWebClient) {
+	col.amiClient = ami
 }
 
 // CollectAll 并行采集所有硬件信息，返回完整结果
@@ -48,6 +54,12 @@ func (col *Collector) CollectAll() (*model.ServerInfo, []model.CollectionResult)
 			info.ServerModel = modelName
 			info.SerialNumber = sn
 			info.Board = board
+			// 主板/系统型号：从 BMC FRU 补充（Redfish System.Model 常为空）
+			mb, sysName := col.collectMainboardFromFRU()
+			info.Mainboard = mb
+			if sysName != "" && (info.ServerModel == "" || info.ServerModel == "NA" || info.ServerModel == "Pegatroncorp") {
+				info.ServerModel = sysName
+			}
 			return nil
 		}},
 		{"固件版本", func() error {

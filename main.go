@@ -78,8 +78,13 @@ func collectOne(host, username, password, outputDir string) error {
 	}
 	fmt.Printf("✅ 连接成功 (Redfish v%s)\n", root.RedfishVersion)
 
+	// 创建 AMI Web API 客户端（用于 Redfish 缺失数据的回退采集，如 CPLD/内存详情）
+	ami := client.NewAMIWeb(host, username, password)
+	defer ami.Close()
+
 	// 创建采集器并执行
 	col := collector.New(rc)
+	col.SetAMIClient(ami)
 	fmt.Println("\n📡 开始采集硬件信息...")
 
 	info, results := col.CollectAll()

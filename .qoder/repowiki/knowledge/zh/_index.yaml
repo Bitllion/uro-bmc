@@ -3,7 +3,7 @@ schema_version: 1
 locale: zh-CN
 branch: main
 nodes_managed: true
-exported_at: "2026-08-03T03:31:24Z"
+exported_at: "2026-08-03T03:59:54Z"
 modules:
     "":
         dir_name: uro-bmc BMC Redfish 硬件信息采集工具

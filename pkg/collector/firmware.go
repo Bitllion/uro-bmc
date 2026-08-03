@@ -22,8 +22,8 @@ func (c *Collector) collectFirmware() (model.FirmwareInfo, error) {
 	// 先全面采集 FirmwareInventory/SoftwareInventory（用于多个组件）
 	allFW := c.getAllFirmwareInventory()
 
-	// BMC 固件版本：从 Manager 资源获取（优先 HGX_BMC_0）
-	fw.BMC = c.getBMCVersion()
+	// BMC / HMC 固件版本：区分主机 BMC（如 Managers/Self）与 HGX HMC（HGX_BMC_0）
+	fw.BMC, fw.HMC = c.getBMCVersions(allFW)
 
 	// CPLD 固件版本：尝试 OEM 路径 + FirmwareInventory
 	fw.CPLD = c.getCPLDVersion(allFW)
@@ -40,68 +40,102 @@ func (c *Collector) collectFirmware() (model.FirmwareInfo, error) {
 	// ERoT 固件版本：FirmwareInventory
 	fw.EROT = c.getEROTVersion(allFW)
 
+	// CPLD_MB / CPLD_BP / Microcode：Redfish 未暴露，从 AMI Web API 获取（与 Web UI 产品资讯页同源）
+	c.fillFirmwareFromAMI(&fw)
+
 	return fw, nil
 }
 
-// getBMCVersion 获取 BMC 固件版本（优先获取 HGX_BMC_0 即 OpenBmc 的版本）
-func (c *Collector) getBMCVersion() string {
-	// 策略1：从发现的 Manager 路径中优先查找 HGX_BMC_0
-	for _, path := range c.managerPaths {
-		if containsAny(path, "HGX_BMC") {
-			var mgr struct {
-				FirmwareVersion string `json:"FirmwareVersion"`
-			}
-			if err := c.client.TryGet(path, &mgr); err == nil && mgr.FirmwareVersion != "" {
-				return mgr.FirmwareVersion
-			}
+// fillFirmwareFromAMI 从 AMI Web API /api/info/fw-info 补充固件版本
+// 该接口与 Web UI 产品资讯页同源，提供 CPLD_MB/CPLD_BP/Microcode 等 Redfish 缺失的版本
+func (c *Collector) fillFirmwareFromAMI(fw *model.FirmwareInfo) {
+	if c.amiClient == nil {
+		return
+	}
+	var fwInfo struct {
+		BMCFwVersion     string `json:"BMC_fw_version"`
+		BIOSFwVersion    string `json:"BIOS_fw_version"`
+		MicroCodeVersion string `json:"Micro_Code_version"`
+		CPLDVersion      string `json:"CPLD_version"`
+		BPCPLDVersion    string `json:"BPCPLD_version"`
+	}
+	if err := c.amiClient.Get("/api/info/fw-info", &fwInfo); err != nil {
+		return
+	}
+	valid := func(v string) bool { return v != "" && v != "N/A" && v != "NA" }
+	if valid(fwInfo.MicroCodeVersion) {
+		fw.Microcode = fwInfo.MicroCodeVersion
+	}
+	if valid(fwInfo.CPLDVersion) {
+		fw.CPLDMB = fwInfo.CPLDVersion
+	}
+	if valid(fwInfo.BPCPLDVersion) {
+		fw.CPLDBP = fwInfo.BPCPLDVersion
+	}
+	// BMC/BIOS 回退（Web UI 显示的版本优先级最高）
+	if valid(fwInfo.BMCFwVersion) {
+		fw.BMC = fwInfo.BMCFwVersion
+	}
+	if fw.BIOS == "" && valid(fwInfo.BIOSFwVersion) {
+		fw.BIOS = fwInfo.BIOSFwVersion
+	}
+	fmt.Printf("  🔍 AMI fw-info: BMC=%s CPLD_MB=%s CPLD_BP=%s Microcode=%s\n",
+		fwInfo.BMCFwVersion, fwInfo.CPLDVersion, fwInfo.BPCPLDVersion, fwInfo.MicroCodeVersion)
+}
+
+// getBMCVersions 获取主机 BMC 和 HGX HMC 的固件版本
+// 主机 BMC：非 HGX 的 Manager（如 Managers/Self，即 Web UI 显示的 BMC 固件版本）
+// HMC：HGX_BMC_0 Manager（NVIDIA HGX 底板管理控制器）
+func (c *Collector) getBMCVersions(allFW []softwareItem) (bmc string, hmc string) {
+	// 遍历所有 Manager，按 HGX / 非 HGX 分类
+	managerPaths := c.managerPaths
+	if len(managerPaths) == 0 {
+		managerPaths, _ = c.client.GetMembers("/redfish/v1/Managers")
+	}
+	if len(managerPaths) == 0 {
+		managerPaths = []string{
+			"/redfish/v1/Managers/Self",
+			"/redfish/v1/Managers/BMC_0",
+			"/redfish/v1/Managers/1",
+			"/redfish/v1/Managers/BMC",
+			"/redfish/v1/Managers/HGX_BMC_0",
 		}
 	}
 
-	// 策略2：从 Managers 集合中查找 HGX_BMC_0
-	members, _ := c.client.GetMembers("/redfish/v1/Managers")
-	for _, uri := range members {
-		if containsAny(uri, "HGX_BMC") {
-			var mgr struct {
-				FirmwareVersion string `json:"FirmwareVersion"`
-			}
-			if err := c.client.TryGet(uri, &mgr); err == nil && mgr.FirmwareVersion != "" {
-				return mgr.FirmwareVersion
-			}
-		}
-	}
-
-	// 策略3：尝试常见的 Manager ID
-	managerPaths := []string{
-		"/redfish/v1/Managers/HGX_BMC_0",
-		"/redfish/v1/Managers/BMC_0",
-		"/redfish/v1/Managers/1",
-		"/redfish/v1/Managers/BMC",
-		"/redfish/v1/Managers/iBMC",
-	}
-	managerPaths = append(managerPaths, c.managerPaths...)
 	for _, path := range managerPaths {
 		var mgr struct {
 			FirmwareVersion string `json:"FirmwareVersion"`
 			ManagerType     string `json:"ManagerType"`
 		}
-		if err := c.client.TryGet(path, &mgr); err == nil {
-			if mgr.FirmwareVersion != "" && (mgr.ManagerType == "BMC" || mgr.ManagerType == "ManagementController") {
-				return mgr.FirmwareVersion
+		if err := c.client.TryGet(path, &mgr); err != nil || mgr.FirmwareVersion == "" {
+			continue
+		}
+		if containsAny(path, "HGX") {
+			if hmc == "" {
+				hmc = mgr.FirmwareVersion
+			}
+		} else if mgr.ManagerType == "BMC" || mgr.ManagerType == "ManagementController" || mgr.ManagerType == "" {
+			if bmc == "" {
+				bmc = mgr.FirmwareVersion
 			}
 		}
 	}
 
-	// 策略4：任意 Manager 的 FirmwareVersion
-	for _, uri := range members {
-		var mgr struct {
-			FirmwareVersion string `json:"FirmwareVersion"`
-		}
-		if err := c.client.TryGet(uri, &mgr); err == nil && mgr.FirmwareVersion != "" {
-			return mgr.FirmwareVersion
+	// 回退：从 FirmwareInventory 中 Id 为 BMC 的条目获取主机 BMC 版本
+	if bmc == "" {
+		for _, sv := range allFW {
+			if sv.Id == "BMC" && sv.Version != "" {
+				bmc = sv.Version
+				break
+			}
 		}
 	}
 
-	return ""
+	// 再回退：若仍无主机 BMC 版本，使用 HMC 版本（纯 HGX 管理场景）
+	if bmc == "" {
+		bmc = hmc
+	}
+	return bmc, hmc
 }
 
 // getCPLDVersion 获取 CPLD 固件版本

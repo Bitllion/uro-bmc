@@ -85,6 +85,45 @@ func (c *Collector) collectBoardFromChassis() (model.BoardInfo, error) {
 	return board, fmt.Errorf("未找到主板/底板信息")
 }
 
+// collectMainboardFromFRU 从 BMC FRU（AMI Web API）获取主板型号和系统型号
+// Web UI 产品资讯页的硬件信息即来自 FRU（主板型号如 GNR2D32G-2L+，系统型号如 AS801-2T1-8H2）
+func (c *Collector) collectMainboardFromFRU() (mainboard model.BoardInfo, sysName string) {
+	if c.amiClient == nil {
+		return mainboard, ""
+	}
+
+	var frus []struct {
+		Board struct {
+			Manufacturer string `json:"manufacturer"`
+			ProductName  string `json:"product_name"`
+			SerialNumber string `json:"serial_number"`
+			PartNumber   string `json:"part_number"`
+		} `json:"board"`
+		Product struct {
+			Manufacturer string `json:"manufacturer"`
+			ProductName  string `json:"product_name"`
+			SerialNumber string `json:"serial_number"`
+			PartNumber   string `json:"part_number"`
+		} `json:"product"`
+	}
+	if err := c.amiClient.Get("/api/fru", &frus); err != nil || len(frus) == 0 {
+		return mainboard, ""
+	}
+
+	fru := frus[0]
+	mainboard = model.BoardInfo{
+		Model:        fru.Board.ProductName,
+		SerialNumber: fru.Board.SerialNumber,
+		PartNumber:   fru.Board.PartNumber,
+		Manufacturer: fru.Board.Manufacturer,
+	}
+	sysName = fru.Product.ProductName
+	if mainboard.Model != "" {
+		fmt.Printf("  🔍 FRU: 主板=%s 系统=%s\n", mainboard.Model, sysName)
+	}
+	return mainboard, sysName
+}
+
 // tryGetBoardFromChassis 从单个 Chassis 路径尝试获取底板信息
 func (c *Collector) tryGetBoardFromChassis(path string) model.BoardInfo {
 	var board model.BoardInfo

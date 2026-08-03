@@ -8,6 +8,7 @@ type ServerInfo struct {
 	ServerModel    string         `json:"server_model"`
 	SerialNumber   string         `json:"serial_number"`
 	Board          BoardInfo      `json:"board"`
+	Mainboard      BoardInfo      `json:"mainboard,omitempty"` // 主板（区别于 HGX 底板）
 	Firmware       FirmwareInfo   `json:"firmware"`
 	CPUs           []CPUInfo      `json:"cpus"`
 	Memory         MemorySummary  `json:"memory"`
@@ -31,7 +32,11 @@ type BoardInfo struct {
 type FirmwareInfo struct {
 	BIOS       string `json:"bios"`
 	BMC        string `json:"bmc"`
+	HMC        string `json:"hmc,omitempty"`       // HGX 系统的 HMC（HGX_BMC_0）固件版本
+	Microcode  string `json:"microcode,omitempty"` // CPU Microcode 版本
 	CPLD       string `json:"cpld,omitempty"`
+	CPLDMB     string `json:"cpld_mb,omitempty"` // 主板 CPLD 版本
+	CPLDBP     string `json:"cpld_bp,omitempty"` // 背板 CPLD 版本
 	Retimer    string `json:"retimer,omitempty"`
 	NVSwitch   string `json:"nvswitch,omitempty"`
 	PCIESwitch string `json:"pcieswitch,omitempty"`
@@ -57,6 +62,7 @@ type MemorySummary struct {
 type MemoryDimm struct {
 	Slot         string  `json:"slot"`
 	CapacityGB   float64 `json:"capacity_gb"`
+	MemoryType   string  `json:"memory_type,omitempty"` // 如 DDR5
 	SpeedMHz     int     `json:"speed_mhz"`
 	Manufacturer string  `json:"manufacturer,omitempty"`
 	PartNumber   string  `json:"part_number,omitempty"`

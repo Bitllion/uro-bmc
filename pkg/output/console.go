@@ -19,9 +19,22 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 	fmt.Printf("🔖 序列号:      %s\n", info.SerialNumber)
 	fmt.Printf("🕐 采集时间:    %s\n", info.CollectionTime.Format("2006-01-02 15:04:05"))
 
-	// 主板/底板信息
+	// 主板信息
+	if info.Mainboard.Model != "" {
+		fmt.Printf("\n🖥️  主板:\n")
+		fmt.Printf("   型号:     %s\n", info.Mainboard.Model)
+		fmt.Printf("   序列号:   %s\n", valueOrNA(info.Mainboard.SerialNumber))
+		if info.Mainboard.PartNumber != "" {
+			fmt.Printf("   部件号:   %s\n", info.Mainboard.PartNumber)
+		}
+		if info.Mainboard.Manufacturer != "" {
+			fmt.Printf("   制造商:   %s\n", info.Mainboard.Manufacturer)
+		}
+	}
+
+	// HGX 底板信息
 	if info.Board.Model != "" {
-		fmt.Printf("\n🖥️  主板/底板:\n")
+		fmt.Printf("\n🧩 底板 (HGX):\n")
 		fmt.Printf("   型号:     %s\n", info.Board.Model)
 		fmt.Printf("   序列号:   %s\n", valueOrNA(info.Board.SerialNumber))
 		if info.Board.PartNumber != "" {
@@ -36,6 +49,18 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 	fmt.Println("\n📦 固件版本:")
 	fmt.Printf("   BIOS:        %s\n", valueOrNA(info.Firmware.BIOS))
 	fmt.Printf("   BMC:         %s\n", valueOrNA(info.Firmware.BMC))
+	if info.Firmware.HMC != "" {
+		fmt.Printf("   HMC:         %s\n", info.Firmware.HMC)
+	}
+	if info.Firmware.Microcode != "" {
+		fmt.Printf("   Microcode:   %s\n", info.Firmware.Microcode)
+	}
+	if info.Firmware.CPLDMB != "" {
+		fmt.Printf("   CPLD_MB:     %s\n", info.Firmware.CPLDMB)
+	}
+	if info.Firmware.CPLDBP != "" {
+		fmt.Printf("   CPLD_BP:     %s\n", info.Firmware.CPLDBP)
+	}
 	if info.Firmware.CPLD != "" {
 		fmt.Printf("   CPLD:        %s\n", info.Firmware.CPLD)
 	}
@@ -60,9 +85,19 @@ func PrintSummary(info *model.ServerInfo, results []model.CollectionResult) {
 	}
 
 	fmt.Printf("   内存:   %d 条, 总计 %.0f GB\n", info.Memory.DimmCount, info.Memory.TotalCapacityGB)
-	if len(info.Memory.Dimms) > 0 {
-		first := info.Memory.Dimms[0]
-		fmt.Printf("     频率: %d MHz, 型号: %s\n", first.SpeedMHz, valueOrNA(first.PartNumber))
+	for i, d := range info.Memory.Dimms {
+		fmt.Printf("     [%d] %s: %.0f GB", i+1, valueOrNA(d.Slot), d.CapacityGB)
+		if d.MemoryType != "" {
+			fmt.Printf(" %s", d.MemoryType)
+		}
+		if d.SpeedMHz > 0 {
+			fmt.Printf(" %d MHz", d.SpeedMHz)
+		}
+		fmt.Printf(" (SN: %s, PN: %s", valueOrNA(d.SerialNumber), valueOrNA(d.PartNumber))
+		if d.Manufacturer != "" {
+			fmt.Printf(", %s", d.Manufacturer)
+		}
+		fmt.Println(")")
 	}
 
 	fmt.Printf("   GPU:    %d 块\n", len(info.GPUs))
