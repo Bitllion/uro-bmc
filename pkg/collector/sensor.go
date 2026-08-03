@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"sync"
+
 	"uro-bmc/pkg/model"
 )
 
@@ -8,14 +10,30 @@ import (
 func (c *Collector) collectSensors() (model.SensorData, error) {
 	var sensors model.SensorData
 
-	// 使用发现的 Chassis 路径列表
-	for _, chassisURI := range c.chassisPaths {
-		// 采集温度传感器
-		c.collectTemperatures(chassisURI, &sensors)
-		// 采集风扇
-		c.collectFans(chassisURI, &sensors)
-		// 采集电源
-		c.collectPSUs(chassisURI, &sensors)
+	// 并行遍历所有 Chassis（HGX 系统可能有 39+ 个），结果按原顺序合并
+	partials := make([]model.SensorData, len(c.chassisPaths))
+	sem := make(chan struct{}, 8) // 限制并发，避免压垮 BMC
+	var wg sync.WaitGroup
+	for i, chassisURI := range c.chassisPaths {
+		wg.Add(1)
+		go func(idx int, uri string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			// 采集温度传感器（含风扇）
+			c.collectTemperatures(uri, &partials[idx])
+			// 采集风扇
+			c.collectFans(uri, &partials[idx])
+			// 采集电源
+			c.collectPSUs(uri, &partials[idx])
+		}(i, chassisURI)
+	}
+	wg.Wait()
+
+	for _, p := range partials {
+		sensors.Temperatures = append(sensors.Temperatures, p.Temperatures...)
+		sensors.Fans = append(sensors.Fans, p.Fans...)
+		sensors.PSUs = append(sensors.PSUs, p.PSUs...)
 	}
 
 	// 如果 Chassis 子资源方式没获取到，尝试 Sensor 集合
